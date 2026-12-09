@@ -1,0 +1,141 @@
+// SPDX-License-Identifier: Apache-2.0
+#pragma once
+
+#include <cstdint>
+#include <functional>
+#include <map>
+#include <memory>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <variant>
+#include <vector>
+
+namespace peachpup::runtime {
+
+enum class Type { boolean, integer, text };
+enum class Evaluation { functional, clocked };
+
+using Value = std::variant<bool, std::int64_t, std::string>;
+
+struct Failure {
+    std::string block;
+    std::string message;
+    std::vector<Failure> causes;
+    bool operator==(const Failure&) const = default;
+};
+
+using Signal = std::variant<Value, Failure>;
+using Signals = std::map<std::string, Signal, std::less<>>;
+using Kernel = std::function<Signals(const Signals&)>;
+
+struct Port {
+    std::string name;
+    Type type;
+    bool operator==(const Port&) const = default;
+};
+
+struct Contract {
+    std::vector<Port> inputs;
+    std::vector<Port> outputs;
+    Evaluation evaluation = Evaluation::functional;
+    bool operator==(const Contract&) const = default;
+};
+
+struct Block;
+using BlockPtr = std::shared_ptr<const Block>;
+
+struct Child {
+    std::string name;
+    BlockPtr block;
+};
+
+struct Endpoint {
+    // An empty child name refers to the enclosing block's boundary.
+    std::string child;
+    std::string port;
+};
+
+struct Connection {
+    Endpoint from;
+    Endpoint to;
+};
+
+struct Graph {
+    std::vector<Child> children;
+    std::vector<Connection> connections;
+};
+
+class Block final {
+public:
+    static BlockPtr primitive(std::string name, Contract contract, Kernel kernel,
+                              bool handles_invalid = false);
+    static BlockPtr composite(std::string name, Contract contract, Graph graph);
+
+    // Select a native kernel for a functional graph while retaining its drill-down.
+    [[nodiscard]] BlockPtr with_kernel(Kernel kernel, bool handles_invalid = false) const;
+
+    const std::string name;
+    const Contract contract;
+    const std::shared_ptr<const Graph> graph;
+    const Kernel kernel;
+    const bool handles_invalid;
+
+private:
+    Block(std::string, Contract, std::shared_ptr<const Graph>, Kernel, bool);
+};
+
+[[nodiscard]] std::string describe(const Block& block);
+[[nodiscard]] std::string mermaid(const Block& block);
+[[nodiscard]] const Block& inspect(const Block& block, const std::vector<std::string>& path);
+
+class Runner {
+public:
+    explicit Runner(BlockPtr root);
+
+    // A batch shares evaluation of upstream blocks. An empty port list reads all outputs.
+    [[nodiscard]] Signals read(const Signals& inputs,
+                               const std::vector<std::string>& ports = {}) const;
+    // A clocked root publishes its last triggered outputs. Clocked children can be
+    // triggered by their path of instance names, relative to the root.
+    [[nodiscard]] Signals trigger(const Signals& inputs,
+                                  const std::vector<std::string>& path = {});
+
+private:
+    friend class Simulator;
+    using Path = std::vector<std::string>;
+    using Samples = std::map<Path, Signals>;
+    struct EvaluationFrame;
+
+    BlockPtr root_;
+    Samples samples_;
+};
+
+// A single-node virtual clock. Equal-time triggers run in insertion order.
+class Simulator {
+public:
+    using Tick = std::uint64_t;
+    struct Sample {
+        Tick time;
+        std::vector<std::string> path;
+        Signals outputs;
+    };
+
+    explicit Simulator(BlockPtr root);
+    [[nodiscard]] Tick now() const noexcept;
+    void schedule(Tick time, Signals inputs, std::vector<std::string> path = {});
+    [[nodiscard]] std::vector<Sample> run_until(Tick time);
+    [[nodiscard]] Signals read(const Signals& inputs,
+                               const std::vector<std::string>& ports = {}) const;
+
+private:
+    struct Trigger {
+        Signals inputs;
+        std::vector<std::string> path;
+    };
+    Runner runner_;
+    Tick now_ = 0;
+    std::multimap<Tick, Trigger> pending_;
+};
+
+} // namespace peachpup::runtime

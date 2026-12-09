@@ -1,6 +1,6 @@
 # Hosted runtime architecture
 
-Status: initial design proposal, not an implemented specification.
+This document describes the initial in-process implementation and the proposed broader architecture.
 
 ## Requirements
 
@@ -51,4 +51,35 @@ Define the relationships between blocks, logical nodes, runtime processes and ph
 
 ## Implementation status
 
-The current scaffold provides a static library, a version-reporting executable and smoke tests. No graph execution, simulation clock, distributed communication, platform backend or live modification is implemented yet.
+The public C++20 API is in `peachpup/blocks.hpp`. The initial runtime aligns with the nested block, evaluation and invalidity model recorded in the project knowledge base at `54e7c9d`.
+
+### Block definitions and views
+
+- Define a leaf's typed input and output ports and provide a C++ kernel. Use a composite for application behavior as soon as its sub-operations have useful contracts. A composite connects named child instances to one another and to its own ports.
+- The runtime validates port names, types, single drivers and combinational cycles when constructing a graph. Connections through clocked outputs read the prior sample and can form feedback loops.
+- Use `inspect` with a path of child instance names, then call `describe` or `mermaid` on the returned block. Both views are generated from the same graph as the executor. A primitive's view ends at its documented port boundary.
+- A functional composite uses its child graph by default. `with_kernel` returns a definition sharing that exact graph and contract, with an alternate implementation for execution. A backend adapter can use the same interface. The caller supplies the semantic equivalence tests for alternate implementations.
+- To refine a coarse implementation, first capture its behavior with fixtures. Add a logical decomposition, run it as blocks, and compare it against the existing kernel. Keep a native implementation available if measurement warrants it. The same logical view can describe either execution.
+
+```cpp
+using namespace peachpup::runtime;
+
+const Contract text{{{"source", Type::text}}, {{"result", Type::text}}};
+auto copy = Block::primitive("Copy text", text, [](const Signals& in) {
+    return Signals{{"result", in.at("source")}};
+});
+auto example = Block::composite("Example", text, {
+    {{"copy", copy}},
+    {{{"", "source"}, {"copy", "source"}}, {{"copy", "result"}, {"", "result"}}}
+});
+auto outputs = Runner(example).read({{"source", Value{std::string("hello")}}});
+auto view = mermaid(inspect(*example, {"copy"}));
+```
+
+### Execution and virtual time
+
+`Runner::read` evaluates dependencies of the requested outputs and caches each native invocation for that read. `Runner::trigger` evaluates a clocked block at an instance path and publishes all of its outputs as one sample. A downstream kernel can opt in to receive and recover from invalid inputs. Kernels otherwise produce invalid outputs with a tree of upstream causes. Prior to its first trigger, a clocked block returns an invalid signal.
+
+`Simulator` runs the same runner with caller-scheduled triggers on a virtual clock. It orders simultaneous events by insertion order. Copying a runner or simulator duplicates clocked samples and pending events while sharing immutable block definitions. Kernels must keep simulation state in signals or samples for this to provide independent replay. External effects and mutable native captures are outside the copy contract.
+
+The prototype runs serially on a single node and supports Boolean, text and signed 64-bit integer values. Transport and connection timing constraints, physical placement, uncertainty budgets, live revision activation and state migration, and a VHDL adapter remain open. The C++ core can be embedded through the `PeachPup::Runtime` CMake target.
