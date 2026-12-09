@@ -1,0 +1,234 @@
+// SPDX-License-Identifier: Apache-2.0
+#include <peachpup/persistence.hpp>
+
+#include <array>
+#include <future>
+#include <iostream>
+#include <random>
+#include <stdexcept>
+
+using namespace peachpup::runtime;
+namespace fs = std::filesystem;
+
+namespace {
+
+void check(bool condition, const char* message) {
+    if (!condition) {
+        throw std::runtime_error(message);
+    }
+}
+
+template<class Operation>
+void rejects(Operation operation, const char* message) {
+    try {
+        operation();
+    } catch (const std::exception&) {
+        return;
+    }
+    throw std::runtime_error(message);
+}
+
+struct TempDirectory {
+    TempDirectory() {
+        std::random_device random;
+        for (int attempt = 0; attempt < 10; ++attempt) {
+            auto candidate = fs::temp_directory_path() /
+                ("peachpup persistence " + std::to_string(random()));
+            if (fs::create_directory(candidate)) {
+                path = std::move(candidate);
+                return;
+            }
+        }
+        throw std::runtime_error("could not create a persistence fixture directory");
+    }
+
+    ~TempDirectory() {
+        std::error_code error;
+        fs::remove_all(path, error);
+    }
+
+    fs::path path;
+};
+
+std::int64_t number(const Signal& signal) {
+    return std::get<std::int64_t>(std::get<Value>(signal));
+}
+
+void graphs_round_trip() {
+    const Contract unary{{{"x", Type::integer}}, {{"y", Type::integer}}};
+    // The configured kernel doubles as a latch. Its state belongs to the runner's samples.
+    auto latch = Block::primitive("Latch", {unary.inputs, unary.outputs, Evaluation::clocked},
+        [](const Signals& in) { return Signals{{"y", in.at("x")}}; })
+        ->with_binding({"test.latch", 2, std::string("x\0\n\\\"", 5)});
+    auto tick = Block::composite("Clocked feedback\nGraph", unary,
+        {{{"a", latch}, {"b", latch}},
+         {{{"", "x"}, {"a", "x"}}, {{"a", "y"}, {"b", "x"}}, {{"b", "y"}, {"", "y"}}}});
+    // A self-feedback loop is legal on a clocked block.
+    auto feedback = Block::composite("Clock feedback", {{}, unary.outputs},
+        {{{"latch", latch}}, {{{"latch", "y"}, {"latch", "x"}}, {{"latch", "y"}, {"", "y"}}}});
+    auto codec = text_graph_codec();
+    auto snapshot = describe_graph(*tick);
+    check(snapshot->definitions.size() == 2, "the shared latch must have one ID");
+    TempDirectory temp;
+    const auto path = temp.path / "graph.ppgraph";
+    save_graph(path, snapshot, codec);
+    auto loaded = load_graph(path, codec);
+    check(*loaded == *snapshot, "the graph file changed its semantic description");
+    auto inspected = inspect_graph(*loaded);
+    check(mermaid(*inspected) == mermaid(*tick) && describe(*inspected) == describe(*tick),
+          "graph views must survive round trip");
+    rejects([&] { (void)restore_graph(*loaded); }, "missing resolver should reject execution");
+
+    int bindings = 0;
+    auto resolve = [&](const NativeBinding& binding, const Contract& contract) -> Kernel {
+        ++bindings;
+        if (binding == *latch->native_binding && contract == latch->contract) {
+            return [](const Signals& in) { return Signals{{"y", in.at("x")}}; };
+        }
+        return {};
+    };
+    auto restored = restore_graph(*loaded, resolve);
+    check(bindings == 1 && &inspect(*restored, {"a"}) == &inspect(*restored, {"b"}),
+          "restore should bind one shared definition");
+    Runner runner(restored);
+    (void)runner.trigger({{"x", Value{std::int64_t{41}}}}, {"a"});
+    (void)runner.trigger({}, {"b"});
+    check(number(runner.read({}).at("y")) == 41 && *describe_graph(*restored) == *loaded,
+          "restored blocks must run and retain their persisted bindings");
+    check(mermaid(*restore_graph(*describe_graph(*feedback), resolve)) == mermaid(*feedback),
+          "clocked feedback wiring must survive restore");
+
+    auto pipeline = Block::composite("Transfer graph", {{{"graph", Type::block}}, {{"graph", Type::block}}},
+        {{{"describe", describe_graph_block()}, {"encode", codec.encode},
+          {"decode", codec.decode}, {"restore", restore_graph_block(resolve)}},
+         {{{"", "graph"}, {"describe", "graph"}}, {{"describe", "description"}, {"encode", "description"}},
+          {{"encode", "document"}, {"decode", "document"}}, {{"decode", "description"}, {"restore", "description"}},
+          {{"restore", "graph"}, {"", "graph"}}}});
+    const auto transfer = Runner(pipeline).read({{"graph", Value{tick}}});
+    const auto& received = std::get<BlockPtr>(std::get<Value>(transfer.at("graph")));
+    check(*describe_graph(*received) == *snapshot, "the codec must work in a typed block graph");
+
+    auto malformed = std::make_shared<GraphDescription>(*loaded);
+    malformed->definitions[0].layout->connections[0].from.port = "missing";
+    bindings = 0;
+    rejects([&] { (void)restore_graph(*malformed, resolve); }, "broken wiring must fail");
+    check(bindings == 0, "resolve must wait until structural validation succeeds");
+    rejects([&] { save_graph(path, malformed, codec); }, "invalid saves must fail");
+    check(*load_graph(path, codec) == *snapshot, "a failed save must keep the old file");
+
+    malformed->definitions[0].layout->children[0].definition = 0;
+    rejects([&] { (void)inspect_graph(*malformed); }, "containment cycles must fail");
+    auto invalid = Runner(codec.decode).read({
+        {"document", Value{std::string("PEACHPUP-GRAPH 1 1 0 99999\n")}}});
+    check(std::holds_alternative<Failure>(invalid.at("description")),
+          "a truncated document must fail decoding");
+    const auto feedback_description = describe_graph(*feedback);
+    save_graph(path, feedback_description, codec);
+    check(*load_graph(path, codec) == *feedback_description, "replace should publish the new graph");
+
+    auto opaque = Block::primitive("Opaque native", unary, [](const Signals& in) {
+        return Signals{{"y", in.at("x")}};
+    });
+    auto opaque_model = describe_graph(*opaque);
+    check(describe(*inspect_graph(*opaque_model)) == describe(*opaque), "opaque blocks can be inspected");
+    rejects([&] { (void)restore_graph(*opaque_model, resolve); }, "opaque execution must fail closed");
+
+    auto optimized = Block::composite("Optimized",
+        unary, {{{"original", opaque}}, {{{"", "x"}, {"original", "x"}}, {{"original", "y"}, {"", "y"}}}})
+        ->with_kernel([](const Signals& in) { return Signals{{"y", in.at("x")}}; })
+        ->with_binding({"test.optimized"});
+    check(mermaid(*inspect_graph(*describe_graph(*optimized))) == mermaid(*optimized),
+          "inspection must retain the view for substituted graphs");
+}
+
+struct Participant final : CheckpointParticipant {
+    Participant(int& requests, int& acks, int& captures, int& completions)
+        : requests(requests), acks(acks), captures(captures), completions(completions) {}
+
+    int& requests;
+    int& acks;
+    int& captures;
+    int& completions;
+    bool refuse = false;
+    bool missing = false;
+    CheckpointStatus result = CheckpointStatus::failed;
+    std::future<std::shared_ptr<const std::string>> worker;
+
+    void request() override {
+        ++requests;
+        worker = std::async(std::launch::async, [empty = missing] {
+            return empty ? nullptr : std::make_shared<const std::string>("snapshot");
+        });
+    }
+    CheckpointResponse acknowledge() override {
+        check(requests == 2, "requests must be broadcast before waiting for acknowledgements");
+        worker.wait();
+        ++acks;
+        return refuse ? CheckpointResponse::refused : CheckpointResponse::settled;
+    }
+    std::shared_ptr<const std::string> capture() override {
+        check(acks == 2, "all participants must acknowledge before capture");
+        ++captures;
+        return worker.get();
+    }
+    void finished(CheckpointStatus status) noexcept override {
+        ++completions;
+        result = status;
+    }
+};
+
+void checkpoint_protocol() {
+    int requests = 0, acks = 0, captures = 0, completions = 0, writes = 0;
+    auto first = std::make_shared<Participant>(requests, acks, captures, completions);
+    auto second = std::make_shared<Participant>(requests, acks, captures, completions);
+    std::array members{CheckpointMember{"first", first}, CheckpointMember{"second", second}};
+    auto writer = [&](std::span<const CheckpointState> states) {
+        check(captures == 2 && completions == 0, "serialize after capture and before completion");
+        check(states[0].instance == "first" && *states[1].data == "snapshot",
+              "writer must get the requested snapshots in order");
+        ++writes;
+    };
+    auto result = checkpoint(members, writer);
+    check(result.status == CheckpointStatus::complete && completions == 2 && writes == 1 &&
+              first->result == CheckpointStatus::complete && second->result == CheckpointStatus::complete,
+          "successful checkpoint must notify every participant");
+
+    requests = acks = captures = completions = 0;
+    second->refuse = true;
+    result = checkpoint(members, writer);
+    check(result.status == CheckpointStatus::refused && result.instance == "second" &&
+              writes == 1 && captures == 0 && completions == 2 &&
+              first->result == CheckpointStatus::refused && second->result == CheckpointStatus::refused,
+          "refusal must cancel the snapshot and release both participants");
+    second->refuse = false;
+    requests = acks = captures = completions = 0;
+    second->missing = true;
+    result = checkpoint(members, writer);
+    check(result.status == CheckpointStatus::failed && result.instance == "second" &&
+              writes == 1 && completions == 2, "a missing snapshot must prevent publication");
+    second->missing = false;
+    requests = acks = captures = completions = 0;
+    result = checkpoint(members, [](std::span<const CheckpointState>) {
+        throw std::runtime_error("output unavailable");
+    });
+    check(result.status == CheckpointStatus::failed && result.message == "output unavailable" &&
+              completions == 2 && first->result == CheckpointStatus::failed,
+          "writer failure must be reported and release every participant");
+
+    requests = acks = captures = completions = 0;
+    members[1].participant.reset();
+    result = checkpoint(members, writer);
+    check(result.status == CheckpointStatus::unsupported && requests == 0 && writes == 1,
+          "unsupported participant must prevent the snapshot");
+}
+
+} // namespace
+
+int main() try {
+    graphs_round_trip();
+    checkpoint_protocol();
+    return 0;
+} catch (const std::exception& error) {
+    std::cerr << error.what() << '\n';
+    return 1;
+}
