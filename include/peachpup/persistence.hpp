@@ -57,7 +57,6 @@ struct GraphCodec {
     BlockPtr decode;
 };
 
-[[nodiscard]] GraphCodec text_graph_codec();
 void save_graph(const std::filesystem::path& path, GraphDescriptionPtr description,
                 const GraphCodec& codec);
 [[nodiscard]] GraphDescriptionPtr load_graph(const std::filesystem::path& path,

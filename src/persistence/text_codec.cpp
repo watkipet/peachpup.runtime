@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-#include <peachpup/persistence.hpp>
+#include <peachpup/extensions.hpp>
 
 #include <charconv>
 #include <locale>
@@ -273,7 +273,7 @@ GraphDescriptionPtr decode(std::string_view document) {
 
 } // namespace
 
-GraphCodec text_graph_codec() {
+extern "C" PEACHPUP_EXPORT void peachpup_codec_cpp_v1(GraphCodec* codec) {
     auto encoder = Block::primitive("Encode PeachPup graph text",
         {{{"description", Type::graph_description}}, {{"document", Type::text}}},
         [](const Signals& inputs) {
@@ -286,7 +286,7 @@ GraphCodec text_graph_codec() {
             const auto& document = std::get<std::string>(std::get<Value>(inputs.at("document")));
             return Signals{{"description", Value{decode(document)}}};
         });
-    return {std::move(encoder), std::move(decoder)};
+    *codec = {std::move(encoder), std::move(decoder)};
 }
 
 } // namespace peachpup::runtime

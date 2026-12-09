@@ -2,32 +2,74 @@ cmake_minimum_required(VERSION 3.23)
 project(PeachPupRuntime VERSION 0.1.0 LANGUAGES CXX)
 include(CTest)
 find_package(Threads REQUIRED)
+
+option(PEACHPUP_BUILD_TEXT_CODEC "Build the optional PeachPup graph text codec" ${PROJECT_IS_TOP_LEVEL})
+option(PEACHPUP_BUILD_STANDALONE "Build the standalone simulated OS executable" ${PROJECT_IS_TOP_LEVEL})
+
 add_library(peachpup_runtime STATIC
   src/core/runtime.cpp
+  src/core/extensions.cpp
   src/graph/blocks.cpp
   src/graph/collections.cpp
   src/graph/view.cpp
   src/persistence/description.cpp
-  src/persistence/text_codec.cpp
   src/persistence/files.cpp
   src/persistence/checkpoint.cpp
   src/simulation/simulator.cpp)
+if(WIN32)
+  target_sources(peachpup_runtime PRIVATE src/platform/library_windows.cpp)
+else()
+  target_sources(peachpup_runtime PRIVATE src/platform/library_posix.cpp)
+endif()
 add_library(PeachPup::Runtime ALIAS peachpup_runtime)
 target_include_directories(peachpup_runtime PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_compile_features(peachpup_runtime PUBLIC cxx_std_20)
-target_link_libraries(peachpup_runtime PRIVATE Threads::Threads)
-set_target_properties(peachpup_runtime PROPERTIES CXX_EXTENSIONS OFF)
-add_executable(peachpup-runtime apps/main.cpp)
-target_link_libraries(peachpup-runtime PRIVATE PeachPup::Runtime)
+target_link_libraries(peachpup_runtime PRIVATE Threads::Threads ${CMAKE_DL_LIBS})
+set_target_properties(peachpup_runtime PROPERTIES CXX_EXTENSIONS OFF POSITION_INDEPENDENT_CODE ON)
+
+# Each codec is its own module and depends on the core, independently of the executable.
+if(PEACHPUP_BUILD_TEXT_CODEC)
+  add_library(peachpup_graph_text MODULE src/persistence/text_codec.cpp)
+  target_link_libraries(peachpup_graph_text PRIVATE PeachPup::Runtime)
+  set_target_properties(peachpup_graph_text PROPERTIES PREFIX "" CXX_VISIBILITY_PRESET hidden)
+endif()
+
+if(PEACHPUP_BUILD_STANDALONE)
+  add_library(peachpup_os STATIC src/os/bootstrap.cpp)
+  target_link_libraries(peachpup_os PUBLIC PeachPup::Runtime)
+  add_executable(peachpup-runtime apps/main.cpp)
+  target_link_libraries(peachpup-runtime PRIVATE peachpup_os)
+  if(TARGET peachpup_graph_text)
+    target_compile_definitions(peachpup-runtime PRIVATE PEACHPUP_TEXT_CODEC_FILENAME="$<TARGET_FILE_NAME:peachpup_graph_text>")
+    add_dependencies(peachpup-runtime peachpup_graph_text)
+  else()
+    target_compile_definitions(peachpup-runtime PRIVATE PEACHPUP_TEXT_CODEC_FILENAME="")
+  endif()
+endif()
+
 if(BUILD_TESTING AND PROJECT_IS_TOP_LEVEL)
   add_executable(peachpup_runtime_test tests/unit/runtime_test.cpp)
   target_link_libraries(peachpup_runtime_test PRIVATE PeachPup::Runtime)
   add_test(NAME runtime.smoke COMMAND peachpup_runtime_test)
-  add_test(NAME runtime.cli COMMAND peachpup-runtime)
+  if(TARGET peachpup-runtime)
+    add_test(NAME runtime.cli COMMAND peachpup-runtime)
+  endif()
   add_executable(peachpup_blocks_test tests/unit/blocks_test.cpp)
   target_link_libraries(peachpup_blocks_test PRIVATE PeachPup::Runtime)
   add_test(NAME runtime.blocks COMMAND peachpup_blocks_test)
-  add_executable(peachpup_persistence_test tests/unit/persistence_test.cpp)
-  target_link_libraries(peachpup_persistence_test PRIVATE PeachPup::Runtime)
-  add_test(NAME runtime.persistence COMMAND peachpup_persistence_test)
+  if(TARGET peachpup_graph_text)
+    add_executable(peachpup_persistence_test tests/unit/persistence_test.cpp)
+    target_link_libraries(peachpup_persistence_test PRIVATE PeachPup::Runtime)
+    add_test(NAME runtime.persistence COMMAND peachpup_persistence_test "$<TARGET_FILE:peachpup_graph_text>")
+  endif()
+  if(TARGET peachpup-runtime AND TARGET peachpup_graph_text)
+    set(bootstrap_executable "$<TARGET_FILE:peachpup-runtime>")
+  endif()
+  add_test(NAME runtime.embedding
+    COMMAND "${CMAKE_COMMAND}" "-DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}"
+      "-DBUILD=${CMAKE_CURRENT_BINARY_DIR}/embedded-consumer"
+      "-DGENERATOR=${CMAKE_GENERATOR}" "-DGENERATOR_PLATFORM=${CMAKE_GENERATOR_PLATFORM}"
+      "-DGENERATOR_TOOLSET=${CMAKE_GENERATOR_TOOLSET}" "-DCXX_COMPILER=${CMAKE_CXX_COMPILER}"
+      "-DCONFIG=$<CONFIG>" "-DOS_EXECUTABLE=${bootstrap_executable}"
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/embedding/run.cmake")
 endif()

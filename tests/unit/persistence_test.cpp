@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-#include <peachpup/persistence.hpp>
+#include <peachpup/embedded.hpp>
 
 #include <array>
 #include <future>
@@ -54,7 +54,7 @@ std::int64_t number(const Signal& signal) {
     return std::get<std::int64_t>(std::get<Value>(signal));
 }
 
-void graphs_round_trip() {
+void graphs_round_trip(const std::filesystem::path& module) {
     const Contract unary{{{"x", Type::integer}}, {{"y", Type::integer}}};
     // The configured kernel doubles as a latch. Its state belongs to the runner's samples.
     auto latch = Block::primitive("Latch", {unary.inputs, unary.outputs, Evaluation::clocked},
@@ -66,7 +66,7 @@ void graphs_round_trip() {
     // A self-feedback loop is legal on a clocked block.
     auto feedback = Block::composite("Clock feedback", {{}, unary.outputs},
         {{{"latch", latch}}, {{{"latch", "y"}, {"latch", "x"}}, {{"latch", "y"}, {"", "y"}}}});
-    auto codec = text_graph_codec();
+    auto codec = EmbeddedRuntime{}.load_codec(module);
     auto snapshot = describe_graph(*tick);
     check(snapshot->definitions.size() == 2, "the shared latch must have one ID");
     TempDirectory temp;
@@ -224,8 +224,9 @@ void checkpoint_protocol() {
 
 } // namespace
 
-int main() try {
-    graphs_round_trip();
+int main(int argc, char** argv) try {
+    check(argc == 2, "expected a codec module path");
+    graphs_round_trip(argv[1]);
     checkpoint_protocol();
     return 0;
 } catch (const std::exception& error) {
