@@ -2,19 +2,32 @@
 #include <peachpup/blocks.hpp>
 
 #include <algorithm>
+#include <condition_variable>
+#include <exception>
+#include <mutex>
 #include <set>
+#include <thread>
 #include <utility>
 
 namespace peachpup::runtime {
 namespace {
-using Address = std::pair<std::string, std::string>;
+using Address = std::pair<std::string_view, std::string_view>;
+using Ports = std::map<std::string_view, const Port*, std::less<>>;
 
-const Port& port_at(const std::vector<Port>& ports, std::string_view name) {
-    auto it = std::ranges::find(ports, name, &Port::name);
+Ports index_ports(const std::vector<Port>& ports) {
+    Ports index;
+    for (const auto& port : ports) {
+        index.emplace(port.name, &port);
+    }
+    return index;
+}
+
+const Port& port_at(const Ports& ports, std::string_view name) {
+    auto it = ports.find(name);
     if (it == ports.end()) {
         throw std::invalid_argument("unknown port: " + std::string(name));
     }
-    return *it;
+    return *it->second;
 }
 
 const Child& child_at(const Graph& graph, std::string_view name) {
@@ -23,16 +36,6 @@ const Child& child_at(const Graph& graph, std::string_view name) {
         throw std::invalid_argument("unknown child: " + std::string(name));
     }
     return *it;
-}
-
-const Endpoint& source_at(const Graph& graph, const Endpoint& dest) {
-    auto it = std::ranges::find_if(graph.connections, [&](const Connection& connection) {
-        return connection.to.child == dest.child && connection.to.port == dest.port;
-    });
-    if (it == graph.connections.end()) {
-        throw std::logic_error("unwired validated graph");
-    }
-    return it->from;
 }
 
 void validate_ports(const std::vector<Port>& ports) {
@@ -52,19 +55,19 @@ void validate_ports(const std::vector<Port>& ports) {
     }
 }
 
-void visit(const Graph& graph, const std::string& child, std::set<std::string>& active,
-           std::set<std::string>& checked) {
-    // Clocked outputs read the previous sample, so they break dependency cycles.
-    if (checked.contains(child) ||
-        child_at(graph, child).block->contract.evaluation == Evaluation::clocked) {
+using Dependencies = std::map<std::string_view, std::vector<std::string_view>, std::less<>>;
+
+void visit(const Dependencies& dependencies, std::string_view child,
+           std::set<std::string_view>& active, std::set<std::string_view>& checked) {
+    if (checked.contains(child)) {
         return;
     }
     if (!active.insert(child).second) {
-        throw std::invalid_argument("connection cycle at " + child);
+        throw std::invalid_argument("connection cycle at " + std::string(child));
     }
-    for (const auto& connection : graph.connections) {
-        if (connection.to.child == child && !connection.from.child.empty()) {
-            visit(graph, connection.from.child, active, checked);
+    if (auto edges = dependencies.find(child); edges != dependencies.end()) {
+        for (const auto upstream : edges->second) {
+            visit(dependencies, upstream, active, checked);
         }
     }
     active.erase(child);
@@ -72,43 +75,63 @@ void visit(const Graph& graph, const std::string& child, std::set<std::string>& 
 }
 
 void validate_graph(const Contract& contract, const Graph& graph) {
-    std::set<std::string> names;
-    for (const auto& child : graph.children) {
-        if (!child.block || child.name.empty() || !names.insert(child.name).second) {
-            throw std::invalid_argument("invalid or duplicate child: " + child.name);
-        }
-    }
-
+    std::map<std::string_view, const Block*, std::less<>> children;
+    const auto root_inputs = index_ports(contract.inputs);
+    const auto root_outputs = index_ports(contract.outputs);
+    std::map<const Block*, std::pair<Ports, Ports>> child_ports;
     std::set<Address> required;
     for (const auto& output : contract.outputs) {
         required.emplace("", output.name);
     }
     for (const auto& child : graph.children) {
+        if (!child.block || child.name.empty() || !children.emplace(child.name, child.block.get()).second) {
+            throw std::invalid_argument("invalid or duplicate child: " + child.name);
+        }
+        if (!child_ports.contains(child.block.get())) {
+            child_ports.emplace(child.block.get(),
+                                std::pair(index_ports(child.block->contract.inputs),
+                                          index_ports(child.block->contract.outputs)));
+        }
         for (const auto& input : child.block->contract.inputs) {
             required.emplace(child.name, input.name);
         }
     }
+    auto lookup_child = [&](const std::string& name) -> const Block* {
+        if (name.empty()) {
+            return nullptr;
+        }
+        auto it = children.find(name);
+        if (it == children.end()) {
+            throw std::invalid_argument("unknown child: " + name);
+        }
+        return it->second;
+    };
+    Dependencies dependencies;
     for (const auto& connection : graph.connections) {
         const auto& from = connection.from;
         const auto& to = connection.to;
-        const auto& sources = from.child.empty()
-            ? contract.inputs : child_at(graph, from.child).block->contract.outputs;
-        const auto& targets = to.child.empty()
-            ? contract.outputs : child_at(graph, to.child).block->contract.inputs;
+        const auto* upstream = lookup_child(from.child);
+        const auto* downstream = lookup_child(to.child);
+        const auto& sources = upstream ? child_ports.at(upstream).second : root_inputs;
+        const auto& targets = downstream ? child_ports.at(downstream).first : root_outputs;
         if (port_at(sources, from.port).type != port_at(targets, to.port).type) {
             throw std::invalid_argument("port type mismatch at " + to.child + ":" + to.port);
         }
         if (!required.erase({to.child, to.port})) {
             throw std::invalid_argument("multiple sources at " + to.child + ":" + to.port);
         }
+        // A clocked output exposes the previous sample and breaks combinational cycles.
+        if (upstream && downstream && downstream->contract.evaluation == Evaluation::functional) {
+            dependencies[to.child].push_back(from.child);
+        }
     }
     if (!required.empty()) {
         const auto& [child, port] = *required.begin();
-        throw std::invalid_argument("missing source at " + child + ":" + port);
+        throw std::invalid_argument("missing source at " + std::string(child) + ":" + std::string(port));
     }
-    std::set<std::string> active, checked;
+    std::set<std::string_view> active, checked;
     for (const auto& child : graph.children) {
-        visit(graph, child.name, active, checked);
+        visit(dependencies, child.name, active, checked);
     }
 }
 
@@ -180,6 +203,25 @@ BlockPtr Block::composite(std::string name, Contract contract, Graph graph) {
     return result;
 }
 
+BlockPtr Block::map(std::string name, BlockPtr item, const std::vector<std::string>& instances) {
+    if (instances.empty() || !item || !all_functional(*item) ||
+        item->contract.inputs.size() != 1 || item->contract.outputs.size() != 1) {
+        throw std::invalid_argument("a map requires instances of a functional block with one input and one output");
+    }
+    const auto& input = item->contract.inputs.front();
+    const auto& output = item->contract.outputs.front();
+    Contract contract;
+    Graph graph;
+    for (const auto& instance : instances) {
+        contract.inputs.push_back({instance, input.type});
+        contract.outputs.push_back({instance, output.type});
+        graph.children.push_back({instance, item});
+        graph.connections.push_back({{"", instance}, {instance, input.name}});
+        graph.connections.push_back({{instance, output.name}, {"", instance}});
+    }
+    return composite(std::move(name), std::move(contract), std::move(graph));
+}
+
 BlockPtr Block::with_kernel(Kernel replacement, bool handles_invalid) const {
     if (!graph || !replacement || !all_functional(*this)) {
         throw std::invalid_argument("native substitution requires a fully functional graph and a kernel");
@@ -199,19 +241,61 @@ const Block& inspect(const Block& block, const std::vector<std::string>& path) {
 }
 
 struct Runner::EvaluationFrame {
+    struct ResultPort {
+        std::size_t job;
+        std::string port;
+    };
+    using Source = std::variant<Signal, ResultPort>;
+    using Outputs = std::map<std::string, Source, std::less<>>;
+
+    struct Invocation {
+        const Block& block;
+        std::string location;
+        std::vector<Source> inputs;
+    };
+
+    struct Lookup {
+        Ports inputs;
+        Ports outputs;
+        std::map<std::string_view, const Block*, std::less<>> children;
+        std::map<Address, const Endpoint*> sources;
+    };
+
     const Block& root;
     const Signals& inputs;
     const Samples& samples;
-    std::map<Path, Signals> evaluated;
-    std::map<Path, Signals> kernel_results;
+    std::map<Path, std::size_t> planned;
+    std::vector<Invocation> jobs;
+    std::map<const Block*, Lookup> indices;
 
-    const Block& block_at(const Path& path) const {
+    const Lookup& lookup(const Block& block) {
+        auto [it, inserted] = indices.try_emplace(&block);
+        auto& index = it->second;
+        if (inserted) {
+            index.inputs = index_ports(block.contract.inputs);
+            index.outputs = index_ports(block.contract.outputs);
+            if (block.graph && !block.kernel) {
+                for (const auto& child : block.graph->children) {
+                    index.children.emplace(child.name, child.block.get());
+                }
+                for (const auto& connection : block.graph->connections) {
+                    index.sources.emplace(Address{connection.to.child, connection.to.port},
+                                          &connection.from);
+                }
+            }
+        }
+        return index;
+    }
+
+    const Block& block_at(const Path& path) {
         const Block* block = &root;
         for (const auto& name : path) {
-            if (!block->graph || block->kernel) {
+            const auto& children = lookup(*block).children;
+            const auto child = children.find(name);
+            if (child == children.end()) {
                 throw std::invalid_argument("no executing child named " + name + " in " + block->name);
             }
-            block = child_at(*block->graph, name).block.get();
+            block = child->second;
         }
         return *block;
     }
@@ -227,82 +311,184 @@ struct Runner::EvaluationFrame {
         return result;
     }
 
-    Signal input(const Path& path, const Port& port) {
+    Source input(const Path& path, const Port& port) {
         if (path.empty()) {
             return checked_signal(inputs, port, root.name);
         }
         Path parent = path;
         parent.pop_back();
-        const auto& graph = *block_at(parent).graph;
-        return source(parent, source_at(graph, {path.back(), port.name}));
+        const auto& sources = lookup(block_at(parent)).sources;
+        return source(parent, *sources.at({path.back(), port.name}));
     }
 
-    Signal source(const Path& parent, const Endpoint& endpoint) {
+    Source source(const Path& parent, const Endpoint& endpoint) {
         if (endpoint.child.empty()) {
-            return input(parent, port_at(block_at(parent).contract.inputs, endpoint.port));
+            return input(parent, port_at(lookup(block_at(parent)).inputs, endpoint.port));
         }
         Path path = parent;
         path.push_back(endpoint.child);
         return output(path, endpoint.port);
     }
 
-    Signal output(const Path& path, const std::string& port) {
+    Source output(const Path& path, const std::string& port) {
         const Block& block = block_at(path);
-        const Port& spec = port_at(block.contract.outputs, port);
+        const Port& spec = port_at(lookup(block).outputs, port);
         if (block.contract.evaluation == Evaluation::clocked) {
             auto it = samples.find(path);
             if (it == samples.end()) {
-                return Failure{location(block, path), "no sample before first trigger", {}};
+                return Signal{Failure{location(block, path), "no sample before first trigger", {}}};
             }
             return it->second.at(port);
         }
-
-        auto& outputs = evaluated[path];
-        if (auto it = outputs.find(port); it != outputs.end()) {
-            return it->second;
-        }
-        auto value = compute(path, block, spec);
-        outputs.emplace(port, value);
-        return value;
+        return compute(path, block, spec);
     }
 
-    Signal compute(const Path& path, const Block& block, const Port& port) {
+    Source compute(const Path& path, const Block& block, const Port& port) {
         if (!block.kernel) {
-            return source(path, source_at(*block.graph, {"", port.name}));
+            return source(path, *lookup(block).sources.at({"", port.name}));
         }
-        auto it = kernel_results.find(path);
-        if (it == kernel_results.end()) {
-            it = kernel_results.emplace(path, invoke(path, block)).first;
+        if (auto existing = planned.find(path); existing != planned.end()) {
+            return ResultPort{existing->second, port.name};
         }
-        return it->second.at(port.name);
+        Invocation job{block, location(block, path), {}};
+        job.inputs.reserve(block.contract.inputs.size());
+        for (const auto& spec : block.contract.inputs) {
+            job.inputs.push_back(input(path, spec));
+        }
+        auto id = jobs.size();
+        jobs.push_back(std::move(job));
+        planned.emplace(path, id);
+        return ResultPort{id, port.name};
     }
 
-    Signals invoke(const Path& path, const Block& block) {
-        const std::string where = location(block, path);
+    static const Signal& resolve(const Source& source, const std::vector<Signals>& results) {
+        if (const auto* signal = std::get_if<Signal>(&source)) {
+            return *signal;
+        }
+        const auto& slot = std::get<ResultPort>(source);
+        return results[slot.job].at(slot.port);
+    }
+
+    Signals invoke(const Invocation& job, const std::vector<Signals>& results) const {
+        const auto& block = job.block;
         Signals arguments;
         std::vector<Failure> causes;
-        for (const auto& port : block.contract.inputs) {
-            Signal signal = input(path, port);
+        for (std::size_t i = 0; i < job.inputs.size(); ++i) {
+            const auto& signal = resolve(job.inputs[i], results);
             if (const auto* error = std::get_if<Failure>(&signal)) {
                 causes.push_back(*error);
             }
-            arguments.emplace(port.name, std::move(signal));
+            arguments.emplace(block.contract.inputs[i].name, signal);
         }
         if (!block.handles_invalid && !causes.empty()) {
-            return failed_outputs(block, {where, "invalid inputs", std::move(causes)});
+            return failed_outputs(block, {job.location, "invalid inputs", std::move(causes)});
         }
         try {
             Signals raw = block.kernel(arguments);
             Signals checked;
             for (const auto& port : block.contract.outputs) {
-                checked.emplace(port.name, checked_signal(raw, port, where));
+                checked.emplace(port.name, checked_signal(raw, port, job.location));
             }
             return checked;
         } catch (const std::exception& error) {
-            return failed_outputs(block, {where, error.what(), {}});
+            return failed_outputs(block, {job.location, error.what(), {}});
         } catch (...) {
-            return failed_outputs(block, {where, "unknown kernel exception", {}});
+            return failed_outputs(block, {job.location, "unknown kernel exception", {}});
         }
+    }
+
+    void execute_parallel(std::size_t count, std::vector<Signals>& results) const {
+        std::vector<std::size_t> waiting(jobs.size());
+        std::vector<std::vector<std::size_t>> dependents(jobs.size());
+        std::vector<std::size_t> ready;
+        ready.reserve(jobs.size());
+        for (std::size_t i = 0; i < jobs.size(); ++i) {
+            for (const auto& input : jobs[i].inputs) {
+                if (const auto* upstream = std::get_if<ResultPort>(&input)) {
+                    dependents[upstream->job].push_back(i);
+                    ++waiting[i];
+                }
+            }
+            if (waiting[i] == 0) {
+                ready.push_back(i);
+            }
+        }
+
+        std::mutex mutex;
+        std::condition_variable changed;
+        auto remaining = jobs.size();
+        std::exception_ptr error;
+        auto worker = [&] {
+            try {
+                while (true) {
+                    std::size_t job;
+                    {
+                        std::unique_lock lock(mutex);
+                        changed.wait(lock, [&] { return error || !ready.empty() || remaining == 0; });
+                        if (error || remaining == 0) {
+                            return;
+                        }
+                        job = ready.back();
+                        ready.pop_back();
+                    }
+                    results[job] = invoke(jobs[job], results);
+                    // Publish the result through the queue lock before releasing its consumers.
+                    {
+                        std::lock_guard lock(mutex);
+                        --remaining;
+                        for (auto dependent : dependents[job]) {
+                            if (--waiting[dependent] == 0) {
+                                ready.push_back(dependent);
+                            }
+                        }
+                    }
+                    changed.notify_all();
+                }
+            } catch (...) {
+                {
+                    std::lock_guard lock(mutex);
+                    if (!error) {
+                        error = std::current_exception();
+                    }
+                }
+                changed.notify_all();
+            }
+        };
+
+        std::vector<std::jthread> workers;
+        workers.reserve(count);
+        try {
+            for (std::size_t i = 0; i < count; ++i) {
+                workers.emplace_back(worker);
+            }
+        } catch (...) {
+            {
+                std::lock_guard lock(mutex);
+                error = std::current_exception();
+            }
+            changed.notify_all();
+        }
+        workers.clear();
+        if (error) {
+            std::rethrow_exception(error);
+        }
+    }
+
+    Signals execute(const Outputs& ports, std::size_t workers) const {
+        std::vector<Signals> results(jobs.size());
+        workers = std::min(workers, jobs.size());
+        if (workers > 1) {
+            execute_parallel(workers, results);
+        } else {
+            for (std::size_t i = 0; i < jobs.size(); ++i) {
+                results[i] = invoke(jobs[i], results);
+            }
+        }
+        Signals outputs;
+        for (const auto& [name, source] : ports) {
+            outputs.emplace(name, resolve(source, results));
+        }
+        return outputs;
     }
 };
 
@@ -313,10 +499,18 @@ Runner::Runner(BlockPtr root) : root_(std::move(root)) {
 }
 
 Signals Runner::read(const Signals& inputs, const std::vector<std::string>& ports) const {
-    EvaluationFrame frame{*root_, inputs, samples_, {}, {}};
-    Signals outputs;
+    return read_parallel(inputs, 1, ports);
+}
+
+Signals Runner::read_parallel(const Signals& inputs, std::size_t workers,
+                              const std::vector<std::string>& ports) const {
+    if (workers == 0) {
+        throw std::invalid_argument("a read requires at least one worker");
+    }
+    EvaluationFrame frame{*root_, inputs, samples_, {}, {}, {}};
+    EvaluationFrame::Outputs outputs;
     for (const auto& port : ports) {
-        (void)port_at(root_->contract.outputs, port);
+        (void)port_at(frame.lookup(*root_).outputs, port);
     }
     if (ports.empty()) {
         for (const auto& port : root_->contract.outputs) {
@@ -327,19 +521,20 @@ Signals Runner::read(const Signals& inputs, const std::vector<std::string>& port
             outputs.emplace(port, frame.output({}, port));
         }
     }
-    return outputs;
+    return frame.execute(outputs, workers);
 }
 
 Signals Runner::trigger(const Signals& inputs, const std::vector<std::string>& path) {
-    EvaluationFrame frame{*root_, inputs, samples_, {}, {}};
+    EvaluationFrame frame{*root_, inputs, samples_, {}, {}, {}};
     const Block& block = frame.block_at(path);
     if (block.contract.evaluation != Evaluation::clocked) {
         throw std::invalid_argument("only clocked blocks accept triggers");
     }
-    Signals outputs;
+    EvaluationFrame::Outputs requested;
     for (const auto& port : block.contract.outputs) {
-        outputs.emplace(port.name, frame.compute(path, block, port));
+        requested.emplace(port.name, frame.compute(path, block, port));
     }
+    auto outputs = frame.execute(requested, 1);
     samples_.insert_or_assign(path, outputs);
     return outputs;
 }

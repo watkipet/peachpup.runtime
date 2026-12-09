@@ -78,8 +78,12 @@ auto view = mermaid(inspect(*example, {"copy"}));
 
 ### Execution and virtual time
 
-`Runner::read` evaluates dependencies of the requested outputs and caches each native invocation for that read. `Runner::trigger` evaluates a clocked block at an instance path and publishes all of its outputs as one sample. A downstream kernel can opt in to receive and recover from invalid inputs. Kernels otherwise produce invalid outputs with a tree of upstream causes. Prior to its first trigger, a clocked block returns an invalid signal.
+`Runner::read` evaluates dependencies of the requested outputs serially and executes each reached kernel instance once per read. `Runner::read_parallel` evaluates the same dependency graph with a caller-supplied worker limit. A kernel becomes ready when all its inputs are available. Parallel callers must ensure that kernels and their external effects can run concurrently. Invalid signals retain input-port order even when their producers finish in different orders.
+
+`Block::map` creates a composite with one named instance per supplied key. Instances share one immutable functional block definition with one input and one output. Each key identifies the corresponding input and output ports at the composite boundary. Use the composite's declared output order when collecting ordered results. The generated block and its children can be inspected or rendered with the usual view functions.
+
+`Runner::trigger` evaluates a clocked block at an instance path and publishes all of its outputs as one sample. A downstream kernel can opt in to receive and recover from invalid inputs. Kernels otherwise produce invalid outputs with a tree of upstream causes. Prior to its first trigger, a clocked block returns an invalid signal.
 
 `Simulator` runs the same runner with caller-scheduled triggers on a virtual clock. It orders simultaneous events by insertion order. Copying a runner or simulator duplicates clocked samples and pending events while sharing immutable block definitions. Kernels must keep simulation state in signals or samples for this to provide independent replay. External effects and mutable native captures are outside the copy contract.
 
-The prototype runs serially on a single node and supports Boolean, text and signed 64-bit integer values. Transport and connection timing constraints, physical placement, uncertainty budgets, live revision activation and state migration, and a VHDL adapter remain open. The C++ core can be embedded through the `PeachPup::Runtime` CMake target.
+The prototype runs on a single node and supports Boolean, text and signed 64-bit integer values. Transport and connection timing constraints, physical placement, uncertainty budgets, live revision activation and state migration, and a VHDL adapter remain open. The C++ core can be embedded through the `PeachPup::Runtime` CMake target.
