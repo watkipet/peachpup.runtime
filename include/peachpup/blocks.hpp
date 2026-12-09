@@ -13,10 +13,14 @@
 
 namespace peachpup::runtime {
 
-enum class Type { boolean, integer, text };
+enum class Type { boolean, integer, text, block, collection };
 enum class Evaluation { functional, clocked };
 
-using Value = std::variant<bool, std::int64_t, std::string>;
+class Block;
+class Collection;
+using BlockPtr = std::shared_ptr<const Block>;
+using CollectionPtr = std::shared_ptr<const Collection>;
+using Value = std::variant<bool, std::int64_t, std::string, BlockPtr, CollectionPtr>;
 
 struct Failure {
     std::string block;
@@ -28,6 +32,18 @@ struct Failure {
 using Signal = std::variant<Value, Failure>;
 using Signals = std::map<std::string, Signal, std::less<>>;
 using Kernel = std::function<Signals(const Signals&)>;
+using BlockFactory = std::function<BlockPtr(const Value&)>;
+
+struct Element {
+    std::string name;
+    Signal signal;
+};
+
+class Collection final {
+public:
+    explicit Collection(std::vector<Element> elements);
+    const std::vector<Element> elements;
+};
 
 struct Port {
     std::string name;
@@ -41,9 +57,6 @@ struct Contract {
     Evaluation evaluation = Evaluation::functional;
     bool operator==(const Contract&) const = default;
 };
-
-class Block;
-using BlockPtr = std::shared_ptr<const Block>;
 
 struct Child {
     std::string name;
@@ -74,9 +87,16 @@ public:
     // Wire one instance of a functional, single-input, single-output block per name.
     // Both boundary ports for an instance use its name. The batch must be nonempty.
     static BlockPtr map(std::string name, BlockPtr item, const std::vector<std::string>& instances);
+    // Convert each entry on "items" into a work block in the ordered "blocks" output.
+    static BlockPtr agent(std::string name, BlockFactory factory);
+    // Assemble "blocks" into an executable, zero-input composite on "graph".
+    static BlockPtr collection(std::string name);
+    // Read an executable collection on "graph" and emit its ordered "results".
+    static BlockPtr execute_collection(std::string name, std::size_t workers);
 
     // Select a native kernel for a functional graph while retaining its drill-down.
     [[nodiscard]] BlockPtr with_kernel(Kernel kernel, bool handles_invalid = false) const;
+    [[nodiscard]] bool is_functional() const;
 
     const std::string name;
     const Contract contract;

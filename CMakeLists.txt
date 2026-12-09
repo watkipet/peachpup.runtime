@@ -5,6 +5,7 @@ find_package(Threads REQUIRED)
 add_library(peachpup_runtime STATIC
   src/core/runtime.cpp
   src/graph/blocks.cpp
+  src/graph/collections.cpp
   src/graph/view.cpp
   src/simulation/simulator.cpp)
 add_library(PeachPup::Runtime ALIAS peachpup_runtime)

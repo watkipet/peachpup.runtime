@@ -11,6 +11,8 @@ const char* type_name(Type type) {
     case Type::boolean: return "boolean";
     case Type::integer: return "integer";
     case Type::text: return "text";
+    case Type::block: return "block";
+    case Type::collection: return "collection";
     }
     return "";
 }
