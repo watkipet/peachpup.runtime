@@ -1,6 +1,7 @@
 cmake_minimum_required(VERSION 3.23)
 project(PeachPupRuntime VERSION 0.1.0 LANGUAGES CXX)
 include(CTest)
+find_package(Threads REQUIRED)
 add_library(peachpup_runtime STATIC
   src/core/runtime.cpp
   src/graph/blocks.cpp
@@ -9,6 +10,7 @@ add_library(peachpup_runtime STATIC
 add_library(PeachPup::Runtime ALIAS peachpup_runtime)
 target_include_directories(peachpup_runtime PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_compile_features(peachpup_runtime PUBLIC cxx_std_20)
+target_link_libraries(peachpup_runtime PRIVATE Threads::Threads)
 set_target_properties(peachpup_runtime PROPERTIES CXX_EXTENSIONS OFF)
 add_executable(peachpup-runtime apps/main.cpp)
 target_link_libraries(peachpup-runtime PRIVATE PeachPup::Runtime)

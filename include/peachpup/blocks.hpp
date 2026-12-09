@@ -42,7 +42,7 @@ struct Contract {
     bool operator==(const Contract&) const = default;
 };
 
-struct Block;
+class Block;
 using BlockPtr = std::shared_ptr<const Block>;
 
 struct Child {
@@ -71,6 +71,9 @@ public:
     static BlockPtr primitive(std::string name, Contract contract, Kernel kernel,
                               bool handles_invalid = false);
     static BlockPtr composite(std::string name, Contract contract, Graph graph);
+    // Wire one instance of a functional, single-input, single-output block per name.
+    // Both boundary ports for an instance use its name. The batch must be nonempty.
+    static BlockPtr map(std::string name, BlockPtr item, const std::vector<std::string>& instances);
 
     // Select a native kernel for a functional graph while retaining its drill-down.
     [[nodiscard]] BlockPtr with_kernel(Kernel kernel, bool handles_invalid = false) const;
@@ -96,6 +99,10 @@ public:
     // A batch shares evaluation of upstream blocks. An empty port list reads all outputs.
     [[nodiscard]] Signals read(const Signals& inputs,
                                const std::vector<std::string>& ports = {}) const;
+    // Kernels reached by this read must permit concurrent execution. Reads and
+    // triggers on the same runner require caller synchronization around mutation.
+    [[nodiscard]] Signals read_parallel(const Signals& inputs, std::size_t workers,
+                                        const std::vector<std::string>& ports = {}) const;
     // A clocked root publishes its last triggered outputs. Clocked children can be
     // triggered by their path of instance names, relative to the root.
     [[nodiscard]] Signals trigger(const Signals& inputs,

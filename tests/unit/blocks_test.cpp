@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <peachpup/blocks.hpp>
 
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <iostream>
+#include <mutex>
 #include <stdexcept>
 
 using namespace peachpup::runtime;
@@ -16,7 +20,67 @@ std::int64_t integer(const Signal& signal) {
     return std::get<std::int64_t>(std::get<Value>(signal));
 }
 
+void check_parallel_reads() {
+    const Contract unary{{{"x", Type::integer}}, {{"y", Type::integer}}};
+    auto echo = Block::primitive("Echo", unary, [](const Signals& in) {
+        return Signals{{"y", in.at("x")}};
+    });
+    auto batch = Block::map("Map", echo, {"third", "first", "second"});
+    const Signals values{{"first", Value{std::int64_t{10}}},
+                         {"second", Value{std::int64_t{20}}},
+                         {"third", Value{std::int64_t{30}}}};
+    Runner batch_runner(batch);
+    check(batch_runner.read(values) == values && batch_runner.read_parallel(values, 2) == values,
+          "serial and parallel reads must produce the same mapped values");
+    check(&inspect(*batch, {"third"}) == echo.get() &&
+              batch->contract.outputs.front().name == "third",
+          "a map must expose its shared child definitions in the supplied order");
+
+    std::atomic<int> source_calls{0}, unused_calls{0};
+    std::mutex mutex;
+    std::condition_variable changed;
+    int entered = 0;
+    auto common = Block::primitive("Common dependency", unary, [&](const Signals& in) {
+        ++source_calls;
+        return Signals{{"y", in.at("x")}};
+    });
+    auto branch = Block::primitive("Independent branch", unary, [&](const Signals& in) {
+        std::unique_lock lock(mutex);
+        ++entered;
+        changed.notify_all();
+        if (!changed.wait_for(lock, std::chrono::seconds(3), [&] { return entered == 2; })) {
+            throw std::runtime_error("independent branches did not overlap");
+        }
+        return Signals{{"y", in.at("x")}};
+    });
+    auto unused = Block::primitive("Unused", unary, [&](const Signals& in) {
+        ++unused_calls;
+        return Signals{{"y", in.at("x")}};
+    });
+    auto plus = Block::primitive("Join both branches",
+        {{{"a", Type::integer}, {"b", Type::integer}}, unary.outputs}, [](const Signals& in) {
+            return Signals{{"y", Value{integer(in.at("a")) + integer(in.at("b"))}}};
+        });
+    auto diamond = Block::composite("Diamond", {unary.inputs,
+        {{"sum", Type::integer}, {"unused", Type::integer}}},
+        {{{"common", common}, {"left", branch}, {"right", branch}, {"plus", plus}, {"unused", unused}},
+         {{{"", "x"}, {"common", "x"}}, {{"common", "y"}, {"left", "x"}},
+          {{"common", "y"}, {"right", "x"}}, {{"left", "y"}, {"plus", "a"}},
+          {{"right", "y"}, {"plus", "b"}}, {{"plus", "y"}, {"", "sum"}},
+          {{"", "x"}, {"unused", "x"}}, {{"unused", "y"}, {"", "unused"}}}});
+    const Signals input{{"x", Value{std::int64_t{9}}}};
+    auto result = Runner(diamond).read_parallel(input, 2, {"sum"});
+    check(integer(result.at("sum")) == 18 && source_calls == 1 && unused_calls == 0,
+          "parallel demand must join both branches, share dependencies and skip unrequested work");
+
+    auto failure = std::get<Failure>(Runner(diamond).read_parallel({}, 2, {"sum"}).at("sum"));
+    check(failure.causes.size() == 2 && failure.causes[0].block == "/left" &&
+              failure.causes[1].block == "/right",
+          "parallel failures retain input-port order");
+}
+
 int main() try {
+    check_parallel_reads();
     const Contract unary{{{"x", Type::integer}}, {{"y", Type::integer}}};
     int calls = 0;
     auto increment = Block::primitive("Increment", unary, [&](const Signals& in) {
