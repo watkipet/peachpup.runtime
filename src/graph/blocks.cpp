@@ -49,7 +49,7 @@ void validate_ports(const std::vector<Port>& ports) {
         case Type::integer:
         case Type::text:
         case Type::block:
-        case Type::collection:
+        case Type::sequence:
         case Type::graph_description:
             break;
         default:
@@ -148,9 +148,9 @@ bool matches(const Value& value, Type type) {
             return static_cast<bool>(*block);
         }
         return false;
-    case Type::collection:
-        if (auto collection = std::get_if<CollectionPtr>(&value)) {
-            return static_cast<bool>(*collection);
+    case Type::sequence:
+        if (auto sequence = std::get_if<SequencePtr>(&value)) {
+            return static_cast<bool>(*sequence);
         }
         return false;
     case Type::graph_description:

@@ -33,12 +33,12 @@ void retain_values(Signal& signal, const LibraryPtr& library, Definitions& defin
     if (const auto* block = std::get_if<BlockPtr>(value); block && *block) {
         auto owned = retain(*block, library, definitions);
         signal = Value{std::move(owned)};
-    } else if (const auto* collection = std::get_if<CollectionPtr>(value); collection && *collection) {
-        auto entries = (*collection)->elements;
+    } else if (const auto* sequence = std::get_if<SequencePtr>(value); sequence && *sequence) {
+        auto entries = (*sequence)->elements;
         for (auto& entry : entries) {
             retain_values(entry.signal, library, definitions);
         }
-        signal = Value{std::make_shared<const Collection>(std::move(entries))};
+        signal = Value{std::make_shared<const Sequence>(std::move(entries))};
     } else if (const auto* graph = std::get_if<GraphDescriptionPtr>(value); graph && *graph) {
         signal = Value{std::make_shared<const GraphDescription>(**graph)};
     }
@@ -213,7 +213,7 @@ BlockPtr NativeModule::create(const NativeBinding& binding) const {
 
 NativeModule EmbeddedRuntime::load_native(const std::filesystem::path& path) const {
     auto library = std::make_shared<const Library>(path);
-    auto cpp = reinterpret_cast<CppModuleEntry>(library->symbol("peachpup_native_cpp_v1"));
+    auto cpp = reinterpret_cast<CppModuleEntry>(library->symbol("peachpup_native_cpp_v2"));
     auto scalar = reinterpret_cast<pp_library_v1>(library->symbol("peachpup_native_c_v1"));
     if (!cpp && !scalar) {
         throw std::invalid_argument("library has no supported native block entry point: " + path.string());
@@ -223,7 +223,7 @@ NativeModule EmbeddedRuntime::load_native(const std::filesystem::path& path) con
 
 GraphCodec EmbeddedRuntime::load_codec(const std::filesystem::path& path) const {
     auto library = std::make_shared<const Library>(path);
-    auto entry = reinterpret_cast<CppCodecEntry>(library->symbol("peachpup_codec_cpp_v1"));
+    auto entry = reinterpret_cast<CppCodecEntry>(library->symbol("peachpup_codec_cpp_v2"));
     if (!entry) {
         throw std::invalid_argument("library has no supported graph codec entry point: " + path.string());
     }

@@ -81,7 +81,7 @@ void check_parallel_reads() {
 
 void check_agent_collections() {
     std::atomic<int> created{0}, completed{0};
-    auto creator = Block::agent("Create increment blocks", [&](const Value& value) {
+    auto creator = Block::agent("Create increment blocks", "Ordered increments", [&](const Value& value) {
         ++created;
         const auto number = std::get<std::int64_t>(value);
         if (number < 0) {
@@ -93,42 +93,44 @@ void check_agent_collections() {
                 return Signals{{"y", Value{number + 1}}};
             });
     });
-    auto collection = Block::collection("Ordered increments");
     auto execute = Block::execute_collection("Execute increments", 2);
-    auto graph = Block::composite("Agent workflow", {{{"items", Type::collection}},
-        {{"graph", Type::block}, {"results", Type::collection}}},
-        {{{"agent", creator}, {"collection", collection}, {"execute", execute}},
-         {{{"", "items"}, {"agent", "items"}}, {{"agent", "blocks"}, {"collection", "blocks"}},
-          {{"collection", "graph"}, {"", "graph"}}, {{"collection", "graph"}, {"execute", "graph"}},
+    auto graph = Block::composite("Agent workflow", {{{"items", Type::sequence}},
+        {{"graph", Type::block}, {"results", Type::sequence}}},
+        {{{"agent", creator}, {"execute", execute}},
+         {{{"", "items"}, {"agent", "items"}}, {{"agent", "graph"}, {"", "graph"}},
+          {{"agent", "graph"}, {"execute", "graph"}},
           {{"execute", "results"}, {"", "results"}}}});
-    const auto original = std::make_shared<const Collection>(std::vector<Element>{
+    const auto original = std::make_shared<const Sequence>(std::vector<Element>{
         {"z", Value{std::int64_t{30}}}, {"a", Value{std::int64_t{-1}}},
         {"collect-results", Value{std::int64_t{10}}}});
     const Signals items{{"items", Value{original}}};
     Runner workflow(graph);
     auto inspection = workflow.read(items, {"graph"});
     const auto& realized = std::get<BlockPtr>(std::get<Value>(inspection.at("graph")));
-    check(completed == 0 && inspect(*realized, {"z"}).name == "Increment" &&
+    check(completed == 0 && realized->name == "Ordered increments" &&
+              realized->graph && realized->graph->children.size() == 4 &&
+              inspect(*realized, {"z"}).name == "Increment" &&
               mermaid(*realized).find("collect-results-") != std::string::npos,
           "reading the graph must expose generated blocks without running them");
     auto work = Runner(creator).read(items);
-    const auto& work_list = std::get<CollectionPtr>(std::get<Value>(work.at("blocks")));
+    const auto& emitted = std::get<BlockPtr>(std::get<Value>(work.at("graph")));
     const auto copy = work;
-    check(std::get<CollectionPtr>(std::get<Value>(copy.at("blocks"))) == work_list,
-          "collections should share immutable storage when copied");
+    check(std::get<BlockPtr>(std::get<Value>(copy.at("graph"))) == emitted &&
+              inspect(*emitted, {"z"}).name == "Increment",
+          "the agent must emit a shared, immutable block containing the work");
     auto results = Runner(execute).read({{"graph", Value{realized}}});
-    const auto& entries = std::get<CollectionPtr>(std::get<Value>(results.at("results")))->elements;
+    const auto& entries = std::get<SequencePtr>(std::get<Value>(results.at("results")))->elements;
     check(entries.size() == 3 && entries[0].name == "z" && integer(entries[0].signal) == 31 &&
               entries[1].name == "a" && std::get<Failure>(entries[1].signal).message == "negative input" &&
               entries[2].name == "collect-results" && integer(entries[2].signal) == 11 &&
               completed == 2 && integer(original->elements[0].signal) == 30,
           "the executor must retain input order, individual errors and original data");
-    const auto empty = std::make_shared<const Collection>(std::vector<Element>{});
+    const auto empty = std::make_shared<const Sequence>(std::vector<Element>{});
     auto empty_results = workflow.read({{"items", Value{empty}}}, {"results"});
-    check(std::get<CollectionPtr>(std::get<Value>(empty_results.at("results")))->elements.empty(),
+    check(std::get<SequencePtr>(std::get<Value>(empty_results.at("results")))->elements.empty(),
           "empty collections must execute without work");
-    auto invalid = workflow.read({{"items", Value{CollectionPtr{}}}}, {"results"});
-    check(std::holds_alternative<Failure>(invalid.at("results")), "null collection values must be rejected");
+    auto invalid = workflow.read({{"items", Value{SequencePtr{}}}}, {"results"});
+    check(std::holds_alternative<Failure>(invalid.at("results")), "null sequence values must be rejected");
     auto before = created.load();
     auto both = workflow.read(items);
     check(created == before + 3 && completed == 4 && both.contains("graph") && both.contains("results"),

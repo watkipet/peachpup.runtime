@@ -67,6 +67,22 @@ void graphs_round_trip(const std::filesystem::path& module) {
     auto feedback = Block::composite("Clock feedback", {{}, unary.outputs},
         {{{"latch", latch}}, {{{"latch", "y"}, {"latch", "x"}}, {{"latch", "y"}, {"", "y"}}}});
     auto codec = EmbeddedRuntime{}.load_codec(module);
+    auto item = Block::primitive("Item", {{}, unary.outputs}, [](const Signals&) {
+        return Signals{{"y", Value{std::int64_t{1}}}};
+    });
+    const auto collection = Block::collection("Batch", {{"item", item}});
+    const auto encoded = Runner(codec.encode).read(
+        {{"description", Value{describe_graph(*collection)}}});
+    const auto& document = std::get<std::string>(std::get<Value>(encoded.at("document")));
+    check(document.find("\"results\" collection\n") != std::string::npos,
+          "sequence ports must keep their version 1 encoding");
+    const auto decoded = Runner(codec.decode).read({{"document", Value{document}}});
+    const auto& description = std::get<GraphDescriptionPtr>(std::get<Value>(decoded.at("description")));
+    const auto batch = inspect_graph(*description);
+    check(batch->contract.outputs == std::vector<Port>{{"results", Type::sequence}} &&
+              inspect(*batch, {"item"}).name == "Item",
+          "the decoded collection must contain its member block");
+
     auto snapshot = describe_graph(*tick);
     check(snapshot->definitions.size() == 2, "the shared latch must have one ID");
     TempDirectory temp;

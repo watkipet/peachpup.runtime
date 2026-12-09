@@ -14,16 +14,16 @@
 
 namespace peachpup::runtime {
 
-enum class Type { boolean, integer, text, block, collection, graph_description };
+enum class Type { boolean, integer, text, block, sequence, graph_description };
 enum class Evaluation { functional, clocked };
 
 class Block;
-class Collection;
+class Sequence;
 struct GraphDescription;
 using BlockPtr = std::shared_ptr<const Block>;
-using CollectionPtr = std::shared_ptr<const Collection>;
+using SequencePtr = std::shared_ptr<const Sequence>;
 using GraphDescriptionPtr = std::shared_ptr<const GraphDescription>;
-using Value = std::variant<bool, std::int64_t, std::string, BlockPtr, CollectionPtr,
+using Value = std::variant<bool, std::int64_t, std::string, BlockPtr, SequencePtr,
                            GraphDescriptionPtr>;
 
 struct Failure {
@@ -43,9 +43,9 @@ struct Element {
     Signal signal;
 };
 
-class Collection final {
+class Sequence final {
 public:
-    explicit Collection(std::vector<Element> elements);
+    explicit Sequence(std::vector<Element> elements);
     const std::vector<Element> elements;
 };
 
@@ -100,10 +100,10 @@ public:
     // Wire one instance of a functional, single-input, single-output block per name.
     // Both boundary ports for an instance use its name. The batch must be nonempty.
     static BlockPtr map(std::string name, BlockPtr item, const std::vector<std::string>& instances);
-    // Convert each entry on "items" into a work block in the ordered "blocks" output.
-    static BlockPtr agent(std::string name, BlockFactory factory);
-    // Assemble "blocks" into an executable, zero-input composite on "graph".
-    static BlockPtr collection(std::string name);
+    // Create a work block per item and emit their enclosing collection block on "graph".
+    static BlockPtr agent(std::string name, std::string collection_name, BlockFactory factory);
+    // Contain named work blocks in an executable composite with an ordered "results" output.
+    static BlockPtr collection(std::string name, std::vector<Child> children);
     // Read an executable collection on "graph" and emit its ordered "results".
     static BlockPtr execute_collection(std::string name, std::size_t workers);
 

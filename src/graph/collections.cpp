@@ -8,8 +8,8 @@
 namespace peachpup::runtime {
 namespace {
 
-CollectionPtr ordered(std::vector<Element> elements) {
-    return std::make_shared<const Collection>(std::move(elements));
+SequencePtr ordered(std::vector<Element> elements) {
+    return std::make_shared<const Sequence>(std::move(elements));
 }
 
 const Value& value_at(const Signals& signals, const char* name) {
@@ -23,26 +23,40 @@ BlockPtr failed_item(Failure failure) {
         });
 }
 
-BlockPtr work_item(const Element& entry) {
-    if (auto failure = std::get_if<Failure>(&entry.signal)) {
-        return failed_item(*failure);
+void validate_work_item(const BlockPtr& block) {
+    if (!block || !block->contract.inputs.empty() ||
+        block->contract.outputs.size() != 1 || !block->is_functional()) {
+        throw std::invalid_argument("expected a functional work block with no inputs and one output");
     }
-    auto block = std::get_if<BlockPtr>(&std::get<Value>(entry.signal));
-    if (!block || !*block || !(*block)->contract.inputs.empty() ||
-        (*block)->contract.outputs.size() != 1 || !(*block)->is_functional()) {
-        return failed_item({entry.name, "expected a functional work block with no inputs and one output", {}});
-    }
-    return *block;
 }
 
-BlockPtr assemble(const Collection& work, const std::string& name) {
-    Graph graph;
+BlockPtr create_work_item(const Element& entry, const BlockFactory& factory) {
+    if (const auto* failure = std::get_if<Failure>(&entry.signal)) {
+        return failed_item(*failure);
+    }
+    try {
+        auto block = factory(std::get<Value>(entry.signal));
+        if (!block) {
+            throw std::invalid_argument("agent produced an empty block");
+        }
+        validate_work_item(block);
+        return block;
+    } catch (const std::exception& error) {
+        return failed_item({entry.name, error.what(), {}});
+    } catch (...) {
+        return failed_item({entry.name, "unknown block factory exception", {}});
+    }
+}
+
+} // namespace
+
+BlockPtr Block::collection(std::string name, std::vector<Child> children) {
+    Graph graph{std::move(children), {}};
     std::vector<Port> ports;
     std::string collector = "collect-results";
-    for (const auto& entry : work.elements) {
-        auto block = work_item(entry);
-        ports.push_back({entry.name, block->contract.outputs.front().type});
-        graph.children.push_back({entry.name, std::move(block)});
+    for (const auto& child : graph.children) {
+        validate_work_item(child.block);
+        ports.push_back({child.name, child.block->contract.outputs.front().type});
     }
     const bool has_collector_name = std::ranges::any_of(ports, [&](const Port& port) {
         return port.name == collector;
@@ -60,7 +74,7 @@ BlockPtr assemble(const Collection& work, const std::string& name) {
         graph.connections.push_back({{child.name, child.block->contract.outputs.front().name},
                                      {collector, child.name}});
     }
-    const Contract join_contract{ports, {{"results", Type::collection}}};
+    const Contract join_contract{ports, {{"results", Type::sequence}}};
     auto join = Block::primitive("Collect results in input order", join_contract,
         [ports = std::move(ports)](const Signals& inputs) {
             std::vector<Element> elements;
@@ -72,58 +86,32 @@ BlockPtr assemble(const Collection& work, const std::string& name) {
         }, true);
     graph.children.push_back({collector, std::move(join)});
     graph.connections.push_back({{collector, "results"}, {"", "results"}});
-    return Block::composite(name, {{}, {{"results", Type::collection}}}, std::move(graph));
+    return Block::composite(std::move(name), {{}, {{"results", Type::sequence}}}, std::move(graph));
 }
 
-} // namespace
-
-Collection::Collection(std::vector<Element> elements) : elements(std::move(elements)) {
+Sequence::Sequence(std::vector<Element> elements) : elements(std::move(elements)) {
     std::set<std::string_view> names;
     for (const auto& entry : this->elements) {
         if (entry.name.empty() || !names.insert(entry.name).second) {
-            throw std::invalid_argument("empty or duplicate collection entry: " + entry.name);
+            throw std::invalid_argument("empty or duplicate sequence entry: " + entry.name);
         }
     }
 }
 
-BlockPtr Block::agent(std::string name, BlockFactory factory) {
+BlockPtr Block::agent(std::string name, std::string collection_name, BlockFactory factory) {
     if (!factory) {
         throw std::invalid_argument("an agent requires a block factory");
     }
     return primitive(std::move(name),
-        {{{"items", Type::collection}}, {{"blocks", Type::collection}}},
-        [factory = std::move(factory)](const Signals& signals) {
-            const auto& items = *std::get<CollectionPtr>(value_at(signals, "items"));
-            std::vector<Element> blocks;
-            blocks.reserve(items.elements.size());
+        {{{"items", Type::sequence}}, {{"graph", Type::block}}},
+        [collection_name = std::move(collection_name), factory = std::move(factory)](const Signals& signals) {
+            const auto& items = *std::get<SequencePtr>(value_at(signals, "items"));
+            std::vector<Child> children;
+            children.reserve(items.elements.size());
             for (const auto& entry : items.elements) {
-                if (std::holds_alternative<Failure>(entry.signal)) {
-                    blocks.push_back(entry);
-                    continue;
-                }
-                try {
-                    auto block = factory(std::get<Value>(entry.signal));
-                    if (!block) {
-                        throw std::invalid_argument("agent produced an empty block");
-                    }
-                    blocks.push_back({entry.name, Value{std::move(block)}});
-                } catch (const std::exception& error) {
-                    blocks.push_back({entry.name, Failure{entry.name, error.what(), {}}});
-                } catch (...) {
-                    blocks.push_back({entry.name, Failure{entry.name, "unknown block factory exception", {}}});
-                }
+                children.push_back({entry.name, create_work_item(entry, factory)});
             }
-            return Signals{{"blocks", Value{ordered(std::move(blocks))}}};
-        });
-}
-
-BlockPtr Block::collection(std::string name) {
-    auto graph_name = name;
-    return primitive(std::move(name),
-        {{{"blocks", Type::collection}}, {{"graph", Type::block}}},
-        [graph_name = std::move(graph_name)](const Signals& signals) {
-            const auto& work = *std::get<CollectionPtr>(value_at(signals, "blocks"));
-            return Signals{{"graph", Value{assemble(work, graph_name)}}};
+            return Signals{{"graph", Value{collection(collection_name, std::move(children))}}};
         });
 }
 
@@ -132,11 +120,11 @@ BlockPtr Block::execute_collection(std::string name, std::size_t workers) {
         throw std::invalid_argument("collection execution requires at least one worker");
     }
     return primitive(std::move(name),
-        {{{"graph", Type::block}}, {{"results", Type::collection}}},
+        {{{"graph", Type::block}}, {{"results", Type::sequence}}},
         [workers](const Signals& inputs) {
             const auto& graph = std::get<BlockPtr>(value_at(inputs, "graph"));
-            const Contract expected{{}, {{"results", Type::collection}}};
-            if (graph->contract != expected || !graph->is_functional()) {
+            const Contract expected{{}, {{"results", Type::sequence}}};
+            if (!graph->graph || graph->contract != expected) {
                 throw std::invalid_argument("expected an executable collection");
             }
             return Runner(graph).read_parallel({}, workers);

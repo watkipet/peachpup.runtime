@@ -31,7 +31,7 @@ auto restored = restore_graph(*loaded, [&](const NativeBinding& required,
 });
 ```
 
-`describe_graph_block` and `restore_graph_block` let this flow be wired between PeachPup blocks, including graphs produced at execution time. A codec provides an encoder from `description` to `document` and a decoder in the opposite direction. The runtime represents encoded bytes in a string. The dependency-free `PEACHPUP-GRAPH` text codec is the first implementation. It has a separate format version, quoted strings with byte escapes, and a deterministic record order. Other codecs can use the same description. Saves stage a complete document next to the destination before renaming it into place.
+`describe_graph_block` and `restore_graph_block` let this flow be wired between PeachPup blocks, including graphs produced at execution time. A codec provides an encoder from `description` to `document` and a decoder in the opposite direction. The runtime represents encoded bytes in a string. The dependency-free `PEACHPUP-GRAPH` text codec is the first implementation. It has a separate format version, quoted strings with byte escapes, and a deterministic record order. Format version 1 uses the historical `collection` token for sequence ports. Collection blocks themselves are stored as composite definitions with children and wiring. Other codecs can use the same description. Saves stage a complete document next to the destination before renaming it into place.
 
 Use `--run-graph` to restore and execute a document. Register each native binding key with its implementation library. The bootstrap checks that the implementation provides the saved contract. Use `--trigger` to publish a clocked root sample at virtual tick zero before reading outputs.
 
