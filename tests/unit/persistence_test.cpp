@@ -73,13 +73,18 @@ void graphs_round_trip(const std::filesystem::path& module) {
     const auto collection = Block::collection("Batch", {{"item", item}});
     const auto encoded = Runner(codec.encode).read(
         {{"description", Value{describe_graph(*collection)}}});
-    const auto& document = std::get<std::string>(std::get<Value>(encoded.at("document")));
-    check(document.find("\"results\" collection\n") != std::string::npos,
-          "sequence ports must keep their version 1 encoding");
+    auto document = std::get<std::string>(std::get<Value>(encoded.at("document")));
+    const std::string result_type = "\"results\" block\n";
+    const auto result_port = document.find(result_type);
+    check(result_port != std::string::npos, "new documents encode collections as blocks");
+    // A version 1 document can use the legacy token at every connected port.
+    for (auto pos = result_port; pos != std::string::npos; pos = document.find(result_type, pos)) {
+        document.replace(pos, result_type.size(), "\"results\" collection\n");
+    }
     const auto decoded = Runner(codec.decode).read({{"document", Value{document}}});
     const auto& description = std::get<GraphDescriptionPtr>(std::get<Value>(decoded.at("description")));
     const auto batch = inspect_graph(*description);
-    check(batch->contract.outputs == std::vector<Port>{{"results", Type::sequence}} &&
+    check(batch->contract.outputs == std::vector<Port>{{"results", Type::block}} &&
               inspect(*batch, {"item"}).name == "Item",
           "the decoded collection must contain its member block");
 

@@ -14,17 +14,14 @@
 
 namespace peachpup::runtime {
 
-enum class Type { boolean, integer, text, block, sequence, graph_description };
+enum class Type { boolean, integer, text, block, graph_description };
 enum class Evaluation { functional, clocked };
 
 class Block;
-class Sequence;
 struct GraphDescription;
 using BlockPtr = std::shared_ptr<const Block>;
-using SequencePtr = std::shared_ptr<const Sequence>;
 using GraphDescriptionPtr = std::shared_ptr<const GraphDescription>;
-using Value = std::variant<bool, std::int64_t, std::string, BlockPtr, SequencePtr,
-                           GraphDescriptionPtr>;
+using Value = std::variant<bool, std::int64_t, std::string, BlockPtr, GraphDescriptionPtr>;
 
 struct Failure {
     std::string block;
@@ -41,12 +38,6 @@ using BlockFactory = std::function<BlockPtr(const Value&)>;
 struct Element {
     std::string name;
     Signal signal;
-};
-
-class Sequence final {
-public:
-    explicit Sequence(std::vector<Element> elements);
-    const std::vector<Element> elements;
 };
 
 struct Port {
@@ -100,6 +91,8 @@ public:
     // Wire one instance of a functional, single-input, single-output block per name.
     // Both boundary ports for an instance use its name. The batch must be nonempty.
     static BlockPtr map(std::string name, BlockPtr item, const std::vector<std::string>& instances);
+    // Expose each named signal through a child block and a boundary port.
+    static BlockPtr values(std::string name, std::vector<Element> elements);
     // Create a work block per item and emit their enclosing collection block on "graph".
     static BlockPtr agent(std::string name, std::string collection_name, BlockFactory factory);
     // Contain named work blocks in an executable composite with an ordered "results" output.
@@ -127,6 +120,8 @@ private:
 [[nodiscard]] std::string describe(const Block& block);
 [[nodiscard]] std::string mermaid(const Block& block);
 [[nodiscard]] const Block& inspect(const Block& block, const std::vector<std::string>& path);
+// Read a functional block with no inputs in the order of its declared output ports.
+[[nodiscard]] std::vector<Element> read_values(BlockPtr block);
 
 class Runner {
 public:

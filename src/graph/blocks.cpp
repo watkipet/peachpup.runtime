@@ -49,7 +49,6 @@ void validate_ports(const std::vector<Port>& ports) {
         case Type::integer:
         case Type::text:
         case Type::block:
-        case Type::sequence:
         case Type::graph_description:
             break;
         default:
@@ -148,11 +147,6 @@ bool matches(const Value& value, Type type) {
             return static_cast<bool>(*block);
         }
         return false;
-    case Type::sequence:
-        if (auto sequence = std::get_if<SequencePtr>(&value)) {
-            return static_cast<bool>(*sequence);
-        }
-        return false;
     case Type::graph_description:
         if (auto graph = std::get_if<GraphDescriptionPtr>(&value)) {
             return static_cast<bool>(*graph);
@@ -186,8 +180,13 @@ Block::Block(std::string name, Contract contract, std::shared_ptr<const Graph> g
              Kernel kernel, bool handles_invalid, std::optional<NativeBinding> binding)
     : name(std::move(name)), contract(std::move(contract)), graph(std::move(graph)),
       kernel(std::move(kernel)), handles_invalid(handles_invalid), native_binding(std::move(binding)) {
-    if (this->name.empty() || this->contract.outputs.empty()) {
-        throw std::invalid_argument("a block requires a name and at least one output");
+    if (this->name.empty()) {
+        throw std::invalid_argument("a block requires a name");
+    }
+    if (this->contract.outputs.empty() &&
+        (!this->graph || !this->graph->children.empty() || !this->contract.inputs.empty() ||
+         !is_functional())) {
+        throw std::invalid_argument("only an empty functional composite may have no outputs");
     }
     if (this->contract.evaluation != Evaluation::functional &&
         this->contract.evaluation != Evaluation::clocked) {

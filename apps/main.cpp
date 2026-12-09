@@ -88,8 +88,6 @@ bool print(const Signals& outputs) {
                 std::cout << *text;
             } else if (const auto* block = std::get_if<BlockPtr>(&value)) {
                 std::cout << (*block)->name;
-            } else if (const auto* sequence = std::get_if<SequencePtr>(&value)) {
-                std::cout << "sequence (" << (*sequence)->elements.size() << " items)";
             } else {
                 std::cout << "graph description";
             }

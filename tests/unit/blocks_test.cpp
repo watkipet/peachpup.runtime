@@ -94,13 +94,13 @@ void check_agent_collections() {
             });
     });
     auto execute = Block::execute_collection("Execute increments", 2);
-    auto graph = Block::composite("Agent workflow", {{{"items", Type::sequence}},
-        {{"graph", Type::block}, {"results", Type::sequence}}},
+    auto graph = Block::composite("Agent workflow", {{{"items", Type::block}},
+        {{"graph", Type::block}, {"results", Type::block}}},
         {{{"agent", creator}, {"execute", execute}},
          {{{"", "items"}, {"agent", "items"}}, {{"agent", "graph"}, {"", "graph"}},
           {{"agent", "graph"}, {"execute", "graph"}},
           {{"execute", "results"}, {"", "results"}}}});
-    const auto original = std::make_shared<const Sequence>(std::vector<Element>{
+    const auto original = Block::values("Inputs", {
         {"z", Value{std::int64_t{30}}}, {"a", Value{std::int64_t{-1}}},
         {"collect-results", Value{std::int64_t{10}}}});
     const Signals items{{"items", Value{original}}};
@@ -119,18 +119,21 @@ void check_agent_collections() {
               inspect(*emitted, {"z"}).name == "Increment",
           "the agent must emit a shared, immutable block containing the work");
     auto results = Runner(execute).read({{"graph", Value{realized}}});
-    const auto& entries = std::get<SequencePtr>(std::get<Value>(results.at("results")))->elements;
+    const auto& output = std::get<BlockPtr>(std::get<Value>(results.at("results")));
+    const auto entries = read_values(output);
+    check(inspect(*output, {"z"}).name == "Stored value",
+          "results must be contained in the returned block");
     check(entries.size() == 3 && entries[0].name == "z" && integer(entries[0].signal) == 31 &&
               entries[1].name == "a" && std::get<Failure>(entries[1].signal).message == "negative input" &&
               entries[2].name == "collect-results" && integer(entries[2].signal) == 11 &&
-              completed == 2 && integer(original->elements[0].signal) == 30,
+              completed == 2 && integer(read_values(original).front().signal) == 30,
           "the executor must retain input order, individual errors and original data");
-    const auto empty = std::make_shared<const Sequence>(std::vector<Element>{});
+    const auto empty = Block::values("No items", {});
     auto empty_results = workflow.read({{"items", Value{empty}}}, {"results"});
-    check(std::get<SequencePtr>(std::get<Value>(empty_results.at("results")))->elements.empty(),
+    check(read_values(std::get<BlockPtr>(std::get<Value>(empty_results.at("results")))).empty(),
           "empty collections must execute without work");
-    auto invalid = workflow.read({{"items", Value{SequencePtr{}}}}, {"results"});
-    check(std::holds_alternative<Failure>(invalid.at("results")), "null sequence values must be rejected");
+    auto invalid = workflow.read({{"items", Value{BlockPtr{}}}}, {"results"});
+    check(std::holds_alternative<Failure>(invalid.at("results")), "null block values must be rejected");
     auto before = created.load();
     auto both = workflow.read(items);
     check(created == before + 3 && completed == 4 && both.contains("graph") && both.contains("results"),

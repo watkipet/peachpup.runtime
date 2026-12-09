@@ -3,13 +3,31 @@
 
 #include <algorithm>
 #include <set>
+#include <type_traits>
 #include <utility>
 
 namespace peachpup::runtime {
 namespace {
 
-SequencePtr ordered(std::vector<Element> elements) {
-    return std::make_shared<const Sequence>(std::move(elements));
+Type signal_type(const Signal& signal) {
+    const auto* value = std::get_if<Value>(&signal);
+    if (!value) {
+        return Type::text;
+    }
+    return std::visit([]<class T>(const T&) {
+        if constexpr (std::is_same_v<T, bool>) {
+            return Type::boolean;
+        } else if constexpr (std::is_same_v<T, std::int64_t>) {
+            return Type::integer;
+        } else if constexpr (std::is_same_v<T, std::string>) {
+            return Type::text;
+        } else if constexpr (std::is_same_v<T, BlockPtr>) {
+            return Type::block;
+        } else {
+            static_assert(std::is_same_v<T, GraphDescriptionPtr>);
+            return Type::graph_description;
+        }
+    }, *value);
 }
 
 const Value& value_at(const Signals& signals, const char* name) {
@@ -50,6 +68,35 @@ BlockPtr create_work_item(const Element& entry, const BlockFactory& factory) {
 
 } // namespace
 
+BlockPtr Block::values(std::string name, std::vector<Element> elements) {
+    Contract contract;
+    Graph graph;
+    for (auto& [key, signal] : elements) {
+        const auto type = signal_type(signal);
+        auto child = primitive("Stored value", {{}, {{"value", type}}},
+            [signal = std::move(signal)](const Signals&) {
+                return Signals{{"value", signal}};
+            });
+        contract.outputs.push_back({key, type});
+        graph.children.push_back({key, std::move(child)});
+        graph.connections.push_back({{key, "value"}, {"", key}});
+    }
+    return composite(std::move(name), std::move(contract), std::move(graph));
+}
+
+std::vector<Element> read_values(BlockPtr block) {
+    if (!block || !block->contract.inputs.empty() || !block->is_functional()) {
+        throw std::invalid_argument("expected a functional values block with no inputs");
+    }
+    auto signals = Runner(block).read({});
+    std::vector<Element> result;
+    result.reserve(block->contract.outputs.size());
+    for (const auto& port : block->contract.outputs) {
+        result.push_back({port.name, std::move(signals.at(port.name))});
+    }
+    return result;
+}
+
 BlockPtr Block::collection(std::string name, std::vector<Child> children) {
     Graph graph{std::move(children), {}};
     std::vector<Port> ports;
@@ -74,7 +121,7 @@ BlockPtr Block::collection(std::string name, std::vector<Child> children) {
         graph.connections.push_back({{child.name, child.block->contract.outputs.front().name},
                                      {collector, child.name}});
     }
-    const Contract join_contract{ports, {{"results", Type::sequence}}};
+    const Contract join_contract{ports, {{"results", Type::block}}};
     auto join = Block::primitive("Collect results in input order", join_contract,
         [ports = std::move(ports)](const Signals& inputs) {
             std::vector<Element> elements;
@@ -82,20 +129,11 @@ BlockPtr Block::collection(std::string name, std::vector<Child> children) {
             for (const auto& port : ports) {
                 elements.push_back({port.name, inputs.at(port.name)});
             }
-            return Signals{{"results", Value{ordered(std::move(elements))}}};
+            return Signals{{"results", Value{values("Collected results", std::move(elements))}}};
         }, true);
     graph.children.push_back({collector, std::move(join)});
     graph.connections.push_back({{collector, "results"}, {"", "results"}});
-    return Block::composite(std::move(name), {{}, {{"results", Type::sequence}}}, std::move(graph));
-}
-
-Sequence::Sequence(std::vector<Element> elements) : elements(std::move(elements)) {
-    std::set<std::string_view> names;
-    for (const auto& entry : this->elements) {
-        if (entry.name.empty() || !names.insert(entry.name).second) {
-            throw std::invalid_argument("empty or duplicate sequence entry: " + entry.name);
-        }
-    }
+    return Block::composite(std::move(name), {{}, {{"results", Type::block}}}, std::move(graph));
 }
 
 BlockPtr Block::agent(std::string name, std::string collection_name, BlockFactory factory) {
@@ -103,12 +141,12 @@ BlockPtr Block::agent(std::string name, std::string collection_name, BlockFactor
         throw std::invalid_argument("an agent requires a block factory");
     }
     return primitive(std::move(name),
-        {{{"items", Type::sequence}}, {{"graph", Type::block}}},
+        {{{"items", Type::block}}, {{"graph", Type::block}}},
         [collection_name = std::move(collection_name), factory = std::move(factory)](const Signals& signals) {
-            const auto& items = *std::get<SequencePtr>(value_at(signals, "items"));
+            const auto items = read_values(std::get<BlockPtr>(value_at(signals, "items")));
             std::vector<Child> children;
-            children.reserve(items.elements.size());
-            for (const auto& entry : items.elements) {
+            children.reserve(items.size());
+            for (const auto& entry : items) {
                 children.push_back({entry.name, create_work_item(entry, factory)});
             }
             return Signals{{"graph", Value{collection(collection_name, std::move(children))}}};
@@ -120,10 +158,10 @@ BlockPtr Block::execute_collection(std::string name, std::size_t workers) {
         throw std::invalid_argument("collection execution requires at least one worker");
     }
     return primitive(std::move(name),
-        {{{"graph", Type::block}}, {{"results", Type::sequence}}},
+        {{{"graph", Type::block}}, {{"results", Type::block}}},
         [workers](const Signals& inputs) {
             const auto& graph = std::get<BlockPtr>(value_at(inputs, "graph"));
-            const Contract expected{{}, {{"results", Type::sequence}}};
+            const Contract expected{{}, {{"results", Type::block}}};
             if (!graph->graph || graph->contract != expected) {
                 throw std::invalid_argument("expected an executable collection");
             }

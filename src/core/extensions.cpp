@@ -33,12 +33,6 @@ void retain_values(Signal& signal, const LibraryPtr& library, Definitions& defin
     if (const auto* block = std::get_if<BlockPtr>(value); block && *block) {
         auto owned = retain(*block, library, definitions);
         signal = Value{std::move(owned)};
-    } else if (const auto* sequence = std::get_if<SequencePtr>(value); sequence && *sequence) {
-        auto entries = (*sequence)->elements;
-        for (auto& entry : entries) {
-            retain_values(entry.signal, library, definitions);
-        }
-        signal = Value{std::make_shared<const Sequence>(std::move(entries))};
     } else if (const auto* graph = std::get_if<GraphDescriptionPtr>(value); graph && *graph) {
         signal = Value{std::make_shared<const GraphDescription>(**graph)};
     }

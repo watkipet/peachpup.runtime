@@ -11,8 +11,7 @@ namespace {
 
 constexpr std::pair<Type, std::string_view> types[] = {
     {Type::boolean, "boolean"}, {Type::integer, "integer"}, {Type::text, "text"},
-    // Preserve the version 1 token for the ordered signal sequence.
-    {Type::block, "block"}, {Type::sequence, "collection"},
+    {Type::block, "block"},
     {Type::graph_description, "graph-description"}
 };
 
@@ -201,6 +200,9 @@ private:
 
 Type read_type(Reader& in) {
     auto token = in.word();
+    if (token == "collection") {
+        return Type::block;
+    }
     for (const auto& [type, name] : types) {
         if (name == token) {
             return type;
