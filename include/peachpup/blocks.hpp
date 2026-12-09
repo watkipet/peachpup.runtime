@@ -5,6 +5,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -13,14 +14,17 @@
 
 namespace peachpup::runtime {
 
-enum class Type { boolean, integer, text, block, collection };
+enum class Type { boolean, integer, text, block, collection, graph_description };
 enum class Evaluation { functional, clocked };
 
 class Block;
 class Collection;
+struct GraphDescription;
 using BlockPtr = std::shared_ptr<const Block>;
 using CollectionPtr = std::shared_ptr<const Collection>;
-using Value = std::variant<bool, std::int64_t, std::string, BlockPtr, CollectionPtr>;
+using GraphDescriptionPtr = std::shared_ptr<const GraphDescription>;
+using Value = std::variant<bool, std::int64_t, std::string, BlockPtr, CollectionPtr,
+                           GraphDescriptionPtr>;
 
 struct Failure {
     std::string block;
@@ -67,16 +71,25 @@ struct Endpoint {
     // An empty child name refers to the enclosing block's boundary.
     std::string child;
     std::string port;
+    bool operator==(const Endpoint&) const = default;
 };
 
 struct Connection {
     Endpoint from;
     Endpoint to;
+    bool operator==(const Connection&) const = default;
 };
 
 struct Graph {
     std::vector<Child> children;
     std::vector<Connection> connections;
+};
+
+struct NativeBinding {
+    std::string key;
+    std::uint32_t version = 1;
+    std::string configuration;
+    bool operator==(const NativeBinding&) const = default;
 };
 
 class Block final {
@@ -96,6 +109,7 @@ public:
 
     // Select a native kernel for a functional graph while retaining its drill-down.
     [[nodiscard]] BlockPtr with_kernel(Kernel kernel, bool handles_invalid = false) const;
+    [[nodiscard]] BlockPtr with_binding(NativeBinding binding) const;
     [[nodiscard]] bool is_functional() const;
 
     const std::string name;
@@ -103,9 +117,11 @@ public:
     const std::shared_ptr<const Graph> graph;
     const Kernel kernel;
     const bool handles_invalid;
+    const std::optional<NativeBinding> native_binding;
 
 private:
-    Block(std::string, Contract, std::shared_ptr<const Graph>, Kernel, bool);
+    Block(std::string, Contract, std::shared_ptr<const Graph>, Kernel, bool,
+          std::optional<NativeBinding> = {});
 };
 
 [[nodiscard]] std::string describe(const Block& block);

@@ -50,6 +50,7 @@ void validate_ports(const std::vector<Port>& ports) {
         case Type::text:
         case Type::block:
         case Type::collection:
+        case Type::graph_description:
             break;
         default:
             throw std::invalid_argument("unknown port type");
@@ -152,6 +153,11 @@ bool matches(const Value& value, Type type) {
             return static_cast<bool>(*collection);
         }
         return false;
+    case Type::graph_description:
+        if (auto graph = std::get_if<GraphDescriptionPtr>(&value)) {
+            return static_cast<bool>(*graph);
+        }
+        return false;
     }
     return false;
 }
@@ -177,9 +183,9 @@ Signals failed_outputs(const Block& block, const Failure& failure) {
 } // namespace
 
 Block::Block(std::string name, Contract contract, std::shared_ptr<const Graph> graph,
-             Kernel kernel, bool handles_invalid)
+             Kernel kernel, bool handles_invalid, std::optional<NativeBinding> binding)
     : name(std::move(name)), contract(std::move(contract)), graph(std::move(graph)),
-      kernel(std::move(kernel)), handles_invalid(handles_invalid) {
+      kernel(std::move(kernel)), handles_invalid(handles_invalid), native_binding(std::move(binding)) {
     if (this->name.empty() || this->contract.outputs.empty()) {
         throw std::invalid_argument("a block requires a name and at least one output");
     }
@@ -237,6 +243,13 @@ bool Block::is_functional() const {
         (!graph || std::ranges::all_of(graph->children, [](const Child& child) {
             return child.block->is_functional();
         }));
+}
+
+BlockPtr Block::with_binding(NativeBinding binding) const {
+    if (!kernel || binding.key.empty() || binding.version == 0) {
+        throw std::invalid_argument("a native binding requires a kernel, key and nonzero version");
+    }
+    return BlockPtr(new Block(name, contract, graph, kernel, handles_invalid, std::move(binding)));
 }
 
 const Block& inspect(const Block& block, const std::vector<std::string>& path) {

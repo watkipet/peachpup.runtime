@@ -20,6 +20,8 @@ Use the release preset for an optimized build. On Windows use a Visual Studio in
 
 See [architecture](docs/architecture.md) for block authoring, inspection, and the current operating modes.
 
+See [graph persistence](docs/persistence.md) for encoding, restoring, and inspecting saved block graphs and coordinating a native checkpoint.
+
 ## License
 
 Apache License 2.0; see [LICENSE](LICENSE).

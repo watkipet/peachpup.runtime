@@ -7,6 +7,10 @@ add_library(peachpup_runtime STATIC
   src/graph/blocks.cpp
   src/graph/collections.cpp
   src/graph/view.cpp
+  src/persistence/description.cpp
+  src/persistence/text_codec.cpp
+  src/persistence/files.cpp
+  src/persistence/checkpoint.cpp
   src/simulation/simulator.cpp)
 add_library(PeachPup::Runtime ALIAS peachpup_runtime)
 target_include_directories(peachpup_runtime PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
@@ -23,4 +27,7 @@ if(BUILD_TESTING AND PROJECT_IS_TOP_LEVEL)
   add_executable(peachpup_blocks_test tests/unit/blocks_test.cpp)
   target_link_libraries(peachpup_blocks_test PRIVATE PeachPup::Runtime)
   add_test(NAME runtime.blocks COMMAND peachpup_blocks_test)
+  add_executable(peachpup_persistence_test tests/unit/persistence_test.cpp)
+  target_link_libraries(peachpup_persistence_test PRIVATE PeachPup::Runtime)
+  add_test(NAME runtime.persistence COMMAND peachpup_persistence_test)
 endif()

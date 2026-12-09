@@ -13,6 +13,7 @@ const char* type_name(Type type) {
     case Type::text: return "text";
     case Type::block: return "block";
     case Type::collection: return "collection";
+    case Type::graph_description: return "graph description";
     }
     return "";
 }
