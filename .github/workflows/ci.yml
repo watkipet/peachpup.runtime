@@ -1,0 +1,29 @@
+name: Build and test
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        configuration: [Debug, Release]
+        platform:
+          - {os: macos-latest, compiler: Apple-Clang, cxx: clang++}
+          - {os: windows-latest, compiler: MSVC, cxx: cl}
+          - {os: ubuntu-latest, compiler: GCC, cxx: g++}
+          - {os: ubuntu-latest, compiler: Clang, cxx: clang++}
+    runs-on: ${{ matrix.platform.os }}
+    name: ${{ matrix.platform.compiler }} / ${{ matrix.configuration }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure (Unix)
+        if: runner.os != 'Windows'
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=${{ matrix.configuration }} -DCMAKE_CXX_COMPILER=${{ matrix.platform.cxx }} -DBUILD_TESTING=ON
+      - name: Configure (Windows)
+        if: runner.os == 'Windows'
+        run: cmake -S . -B build -DBUILD_TESTING=ON
+      - name: Build
+        run: cmake --build build --config ${{ matrix.configuration }}
+      - name: Test
+        run: ctest --test-dir build -C ${{ matrix.configuration }} --output-on-failure
