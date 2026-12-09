@@ -1,6 +1,6 @@
 # Hosted runtime architecture
 
-This document describes the initial in-process implementation and the proposed broader architecture.
+This document describes the in-process runtime and the proposed operating modes beyond the current prototype.
 
 ## Requirements
 
@@ -12,15 +12,19 @@ This document describes the initial in-process implementation and the proposed b
 
 ```mermaid
 flowchart TD
-    UI[User interfaces and agents] --> Core[PeachPup core]
-    Core --> Platform[Platform service interfaces]
-    Platform --> Sim[Simulation backend]
-    Platform --> Host[Hosted backend]
-    Sim --> OS[Host OS]
-    Host --> OS
+    App[Embedding application] --> API[Embedded host interface]
+    CLI[Standalone executable] --> OS[Simulated OS bootstrap]
+    OS --> API
+    OS --> Core[Shared PeachPup core]
+    API --> Core
+    API --> Native[Optional native block libraries]
+    API --> Codec[Optional graph codec libraries]
+    API --> Platform[Host library loader]
 ```
 
-Core responsibilities include computational graphs, execution, state, live modification, constraint analysis and exception propagation. Host-specific services should be isolated behind portable interfaces. A future native backend may implement the same contracts where practical.
+The core owns graph definitions, inspection, execution, virtual time, and format-independent persistence. The embedded host interface exposes the same runtime to a conventional application. That application chooses its graphs, manages inputs and execution, and loads the extensions it needs. Separate applications or instances can use independent runners and simulators.
+
+The simulated OS bootstrap reads a stored graph, resolves its explicitly registered native implementations, and establishes a simulator. The standalone executable uses the bootstrap. Platform-specific library loading is isolated behind a common interface. [Extension loading](extensions.md)
 
 ## Proposed operating modes
 
@@ -37,7 +41,9 @@ Simulation should support virtual time, replay, resource models, fault injection
 
 - include/peachpup: public C++ interfaces.
 - src/core, execution, graph, state: portable runtime semantics.
-- src/platform: platform contracts and OS-specific implementations (macos, windows, linux).
+- src/platform: host library loading and executable path discovery.
+- src/os: graph restoration and simulator bootstrap for the standalone application.
+- src/persistence: format-independent descriptions and a separately built text codec.
 - src/simulation and src/hosted: service implementations.
 - apps: executable entry points.
 - tests/unit, integration, scenarios: progressively larger tests.

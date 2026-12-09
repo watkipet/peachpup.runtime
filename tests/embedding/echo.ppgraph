@@ -1,0 +1,7 @@
+PEACHPUP-GRAPH 1 1 0 1
+block "C echo" functional 1 0 1 0
+inputs 1
+"source" text
+outputs 1
+"result" text
+binding "fixture.echo" 1 "ok"

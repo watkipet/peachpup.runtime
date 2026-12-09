@@ -16,9 +16,13 @@ ctest --preset debug
 
 Use the release preset for an optimized build. On Windows use a Visual Studio installation with the C++ desktop workload. The executable target is `peachpup-runtime`; the embeddable library target is `PeachPup::Runtime`.
 
+An application can use `add_subdirectory` to link `PeachPup::Runtime` and control execution in its own process. The standalone simulated OS and the graph text codec build by default for a top-level checkout. Embedded builds can opt in with `PEACHPUP_BUILD_STANDALONE` and `PEACHPUP_BUILD_TEXT_CODEC`.
+
 ## Architecture
 
 See [architecture](docs/architecture.md) for block authoring, inspection, and the current operating modes.
+
+See [extension loading](docs/extensions.md) for the host API and how to build and deploy native block and codec libraries.
 
 See [graph persistence](docs/persistence.md) for encoding, restoring, and inspecting saved block graphs and coordinating a native checkpoint.
 
