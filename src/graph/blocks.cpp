@@ -48,6 +48,8 @@ void validate_ports(const std::vector<Port>& ports) {
         case Type::boolean:
         case Type::integer:
         case Type::text:
+        case Type::block:
+        case Type::collection:
             break;
         default:
             throw std::invalid_argument("unknown port type");
@@ -135,20 +137,21 @@ void validate_graph(const Contract& contract, const Graph& graph) {
     }
 }
 
-bool all_functional(const Block& block) {
-    if (block.contract.evaluation != Evaluation::functional) {
-        return false;
-    }
-    return !block.graph || std::ranges::all_of(block.graph->children, [](const Child& child) {
-        return all_functional(*child.block);
-    });
-}
-
 bool matches(const Value& value, Type type) {
     switch (type) {
     case Type::boolean: return std::holds_alternative<bool>(value);
     case Type::integer: return std::holds_alternative<std::int64_t>(value);
     case Type::text: return std::holds_alternative<std::string>(value);
+    case Type::block:
+        if (auto block = std::get_if<BlockPtr>(&value)) {
+            return static_cast<bool>(*block);
+        }
+        return false;
+    case Type::collection:
+        if (auto collection = std::get_if<CollectionPtr>(&value)) {
+            return static_cast<bool>(*collection);
+        }
+        return false;
     }
     return false;
 }
@@ -204,7 +207,7 @@ BlockPtr Block::composite(std::string name, Contract contract, Graph graph) {
 }
 
 BlockPtr Block::map(std::string name, BlockPtr item, const std::vector<std::string>& instances) {
-    if (instances.empty() || !item || !all_functional(*item) ||
+    if (instances.empty() || !item || !item->is_functional() ||
         item->contract.inputs.size() != 1 || item->contract.outputs.size() != 1) {
         throw std::invalid_argument("a map requires instances of a functional block with one input and one output");
     }
@@ -223,10 +226,17 @@ BlockPtr Block::map(std::string name, BlockPtr item, const std::vector<std::stri
 }
 
 BlockPtr Block::with_kernel(Kernel replacement, bool handles_invalid) const {
-    if (!graph || !replacement || !all_functional(*this)) {
+    if (!graph || !replacement || !is_functional()) {
         throw std::invalid_argument("native substitution requires a fully functional graph and a kernel");
     }
     return BlockPtr(new Block(name, contract, graph, std::move(replacement), handles_invalid));
+}
+
+bool Block::is_functional() const {
+    return contract.evaluation == Evaluation::functional &&
+        (!graph || std::ranges::all_of(graph->children, [](const Child& child) {
+            return child.block->is_functional();
+        }));
 }
 
 const Block& inspect(const Block& block, const std::vector<std::string>& path) {
