@@ -73,20 +73,21 @@ void graphs_round_trip(const std::filesystem::path& module) {
     const auto collection = Block::collection("Batch", {{"item", item}});
     const auto encoded = Runner(codec.encode).read(
         {{"description", Value{describe_graph(*collection)}}});
-    auto document = std::get<std::string>(std::get<Value>(encoded.at("document")));
+    const auto& document = std::get<std::string>(std::get<Value>(encoded.at("document")));
     const std::string result_type = "\"results\" block\n";
     const auto result_port = document.find(result_type);
     check(result_port != std::string::npos, "new documents encode collections as blocks");
-    // A version 1 document can use the legacy token at every connected port.
-    for (auto pos = result_port; pos != std::string::npos; pos = document.find(result_type, pos)) {
-        document.replace(pos, result_type.size(), "\"results\" collection\n");
-    }
     const auto decoded = Runner(codec.decode).read({{"document", Value{document}}});
     const auto& description = std::get<GraphDescriptionPtr>(std::get<Value>(decoded.at("description")));
     const auto batch = inspect_graph(*description);
     check(batch->contract.outputs == std::vector<Port>{{"results", Type::block}} &&
               inspect(*batch, {"item"}).name == "Item",
           "the decoded collection must contain its member block");
+    auto obsolete = document;
+    obsolete.replace(result_port, result_type.size(), "\"results\" collection\n");
+    const auto rejected = Runner(codec.decode).read({{"document", Value{std::move(obsolete)}}});
+    check(std::holds_alternative<Failure>(rejected.at("description")),
+          "the separate collection port type must be rejected");
 
     auto snapshot = describe_graph(*tick);
     check(snapshot->definitions.size() == 2, "the shared latch must have one ID");

@@ -200,9 +200,6 @@ private:
 
 Type read_type(Reader& in) {
     auto token = in.word();
-    if (token == "collection") {
-        return Type::block;
-    }
     for (const auto& [type, name] : types) {
         if (name == token) {
             return type;
