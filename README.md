@@ -2,7 +2,7 @@
 
 The runtime for the [PeachPup OS](https://github.com/watkipet/peachpup).
 
-The long-term goal is a hosted operating environment and simulator sharing a common execution core, rather than separate implementations. This repository currently contains only the portable build and smoke-test scaffold.
+The runtime executes hierarchical PeachPup blocks in-process. Hosted code and virtual-time simulation use the same executor. Applications can drill into the logical graph even when a native kernel executes a composite block.
 
 ## Build
 
@@ -18,7 +18,7 @@ Use the release preset for an optimized build. On Windows use a Visual Studio in
 
 ## Architecture
 
-See [architecture](docs/architecture.md) for the proposed boundaries, operating modes and roadmap.
+See [architecture](docs/architecture.md) for block authoring, inspection, and the current operating modes.
 
 ## License
 
