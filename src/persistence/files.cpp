@@ -10,7 +10,7 @@ namespace {
 namespace fs = std::filesystem;
 
 Value convert(BlockPtr codec, const char* input, const char* output, Value value) {
-    const auto signals = Runner(std::move(codec)).read({{input, std::move(value)}}, {output});
+    const auto signals = detail::Runner(std::move(codec)).read({{input, std::move(value)}}, {output});
     const auto& result = signals.at(output);
     if (const auto* failure = std::get_if<Failure>(&result)) {
         throw std::runtime_error(failure->block + ": " + failure->message);

@@ -1,14 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <peachpup/blocks.hpp>
+#include <peachpup/embedded.hpp>
 
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <iostream>
 #include <mutex>
+#include <set>
 #include <stdexcept>
+#include <thread>
 
 using namespace peachpup::runtime;
+using peachpup::runtime::detail::Runner;
 
 void check(bool condition, const char* message) {
     if (!condition) {
@@ -93,7 +97,7 @@ void check_agent_collections() {
                 return Signals{{"y", Value{number + 1}}};
             });
     });
-    auto execute = Block::execute_collection("Execute increments", 2);
+    auto execute = Block::execute_collection("Execute increments");
     auto graph = Block::composite("Agent workflow", {{{"items", Type::block}},
         {{"graph", Type::block}, {"results", Type::block}}},
         {{{"agent", creator}, {"execute", execute}},
@@ -140,9 +144,49 @@ void check_agent_collections() {
           "view and results from one read must share the agent's work");
 }
 
+void check_managed_execution() {
+    const Contract unary{{{"x", Type::integer}}, {{"y", Type::integer}}};
+    std::mutex mutex;
+    std::set<std::thread::id> threads;
+    auto leaf = Block::primitive("Record executor thread", unary, [&](const Signals& in) {
+        std::lock_guard lock(mutex);
+        threads.insert(std::this_thread::get_id());
+        return Signals{{"y", in.at("x")}};
+    });
+    std::vector<std::string> names;
+    Signals input;
+    for (std::int64_t i = 0; i < 64; ++i) {
+        auto name = std::to_string(i);
+        input.emplace(name, Value{i});
+        names.push_back(std::move(name));
+    }
+    auto nested = Block::map("Nested batch", leaf, names);
+    auto dispatch = Block::primitive("Submit nested work", unary,
+        [nested, input](const Signals& in, const ExecutionContext& execution) {
+            const auto result = execution.evaluate(nested, input);
+            if (result != input) {
+                throw std::logic_error("nested evaluation changed its results");
+            }
+            return Signals{{"y", in.at("x")}};
+        });
+    auto outer = Block::map("Outer batch", dispatch, names);
+    check(EmbeddedRuntime{}.evaluate(outer, input) == input && !threads.empty() && threads.size() <= 8,
+          "nested evaluation must complete within the runtime worker budget");
+
+    auto values = Block::values("Named data", {{"value", Value{std::int64_t{1}}}});
+    check(values->stored_values() && integer(values->stored_values()->front().signal) == 1,
+          "stored values are available without evaluating a graph");
+    auto alternate = values->with_kernel([](const Signals&) {
+        return Signals{{"value", Value{std::int64_t{2}}}};
+    });
+    check(!alternate->stored_values() && integer(read_values(alternate).front().signal) == 2,
+          "stored data access must respect a replacement kernel");
+}
+
 int main() try {
     check_parallel_reads();
     check_agent_collections();
+    check_managed_execution();
     const Contract unary{{{"x", Type::integer}}, {{"y", Type::integer}}};
     int calls = 0;
     auto increment = Block::primitive("Increment", unary, [&](const Signals& in) {

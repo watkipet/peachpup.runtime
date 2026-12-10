@@ -45,13 +45,22 @@ BlockPtr retain(const BlockPtr& source, const LibraryPtr& library, Definitions& 
     if (auto it = definitions.find(source.get()); it != definitions.end()) {
         return it->second;
     }
+    if (const auto* stored = source->stored_values()) {
+        auto entries = *stored;
+        for (auto& entry : entries) {
+            retain_values(entry.signal, library, definitions);
+        }
+        auto block = Block::values(source->name, std::move(entries));
+        definitions.emplace(source.get(), block);
+        return block;
+    }
 
     Kernel kernel;
     if (source->kernel) {
         // Destroy the module-owned callable before releasing the library.
         struct Residence { LibraryPtr library; BlockPtr implementation; };
-        kernel = [resident = Residence{library, source}](const Signals& inputs) {
-            auto outputs = resident.implementation->kernel(inputs);
+        kernel = [resident = Residence{library, source}](const Signals& inputs, const ExecutionContext& context) {
+            auto outputs = resident.implementation->kernel(inputs, context);
             Definitions returned;
             for (auto& [port, signal] : outputs) {
                 retain_values(signal, resident.library, returned);
@@ -207,7 +216,7 @@ BlockPtr NativeModule::create(const NativeBinding& binding) const {
 
 NativeModule EmbeddedRuntime::load_native(const std::filesystem::path& path) const {
     auto library = std::make_shared<const Library>(path);
-    auto cpp = reinterpret_cast<CppModuleEntry>(library->symbol("peachpup_native_cpp_v2"));
+    auto cpp = reinterpret_cast<CppModuleEntry>(library->symbol("peachpup_native_cpp_v3"));
     auto scalar = reinterpret_cast<pp_library_v1>(library->symbol("peachpup_native_c_v1"));
     if (!cpp && !scalar) {
         throw std::invalid_argument("library has no supported native block entry point: " + path.string());
@@ -217,7 +226,7 @@ NativeModule EmbeddedRuntime::load_native(const std::filesystem::path& path) con
 
 GraphCodec EmbeddedRuntime::load_codec(const std::filesystem::path& path) const {
     auto library = std::make_shared<const Library>(path);
-    auto entry = reinterpret_cast<CppCodecEntry>(library->symbol("peachpup_codec_cpp_v2"));
+    auto entry = reinterpret_cast<CppCodecEntry>(library->symbol("peachpup_codec_cpp_v3"));
     if (!entry) {
         throw std::invalid_argument("library has no supported graph codec entry point: " + path.string());
     }

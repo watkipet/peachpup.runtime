@@ -69,26 +69,42 @@ BlockPtr create_work_item(const Element& entry, const BlockFactory& factory) {
 } // namespace
 
 BlockPtr Block::values(std::string name, std::vector<Element> elements) {
+    auto stored = std::make_shared<const std::vector<Element>>(std::move(elements));
     Contract contract;
     Graph graph;
-    for (auto& [key, signal] : elements) {
+    bool valid = true;
+    for (std::size_t i = 0; i < stored->size(); ++i) {
+        const auto& [key, signal] = (*stored)[i];
         const auto type = signal_type(signal);
+        if (const auto* value = std::get_if<Value>(&signal)) {
+            if (const auto* block = std::get_if<BlockPtr>(value)) {
+                valid &= static_cast<bool>(*block);
+            } else if (const auto* description = std::get_if<GraphDescriptionPtr>(value)) {
+                valid &= static_cast<bool>(*description);
+            }
+        }
         auto child = primitive("Stored value", {{}, {{"value", type}}},
-            [signal = std::move(signal)](const Signals&) {
-                return Signals{{"value", signal}};
+            [stored, i](const Signals&) {
+                return Signals{{"value", (*stored)[i].signal}};
             });
         contract.outputs.push_back({key, type});
         graph.children.push_back({key, std::move(child)});
         graph.connections.push_back({{key, "value"}, {"", key}});
     }
-    return composite(std::move(name), std::move(contract), std::move(graph));
+    // Each child and its boundary port are generated together. The block
+    // constructor validates the names and types on that boundary.
+    return BlockPtr(new Block(std::move(name), std::move(contract),
+        std::make_shared<const Graph>(std::move(graph)), {}, false, {}, valid ? stored : nullptr));
 }
 
 std::vector<Element> read_values(BlockPtr block) {
+    if (block && block->stored_values()) {
+        return *block->stored_values();
+    }
     if (!block || !block->contract.inputs.empty() || !block->is_functional()) {
         throw std::invalid_argument("expected a functional values block with no inputs");
     }
-    auto signals = Runner(block).read({});
+    auto signals = detail::Runner(block).read({});
     std::vector<Element> result;
     result.reserve(block->contract.outputs.size());
     for (const auto& port : block->contract.outputs) {
@@ -153,19 +169,16 @@ BlockPtr Block::agent(std::string name, std::string collection_name, BlockFactor
         });
 }
 
-BlockPtr Block::execute_collection(std::string name, std::size_t workers) {
-    if (workers == 0) {
-        throw std::invalid_argument("collection execution requires at least one worker");
-    }
+BlockPtr Block::execute_collection(std::string name) {
     return primitive(std::move(name),
         {{{"graph", Type::block}}, {{"results", Type::block}}},
-        [workers](const Signals& inputs) {
+        [](const Signals& inputs, const ExecutionContext& context) {
             const auto& graph = std::get<BlockPtr>(value_at(inputs, "graph"));
             const Contract expected{{}, {{"results", Type::block}}};
             if (!graph->graph || graph->contract != expected) {
                 throw std::invalid_argument("expected an executable collection");
             }
-            return Runner(graph).read_parallel({}, workers);
+            return context.evaluate(graph);
         });
 }
 

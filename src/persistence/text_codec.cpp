@@ -273,7 +273,7 @@ GraphDescriptionPtr decode(std::string_view document) {
 
 } // namespace
 
-extern "C" PEACHPUP_EXPORT void peachpup_codec_cpp_v2(GraphCodec* codec) {
+extern "C" PEACHPUP_EXPORT void peachpup_codec_cpp_v3(GraphCodec* codec) {
     auto encoder = Block::primitive("Encode PeachPup graph text",
         {{{"description", Type::graph_description}}, {{"document", Type::text}}},
         [](const Signals& inputs) {

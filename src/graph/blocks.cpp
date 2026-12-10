@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <peachpup/blocks.hpp>
+#include <peachpup/embedded.hpp>
+#include "../core/scheduler.hpp"
 
 #include <algorithm>
+#include <array>
 #include <condition_variable>
 #include <exception>
 #include <mutex>
 #include <set>
-#include <thread>
 #include <utility>
 
 namespace peachpup::runtime {
@@ -177,9 +179,11 @@ Signals failed_outputs(const Block& block, const Failure& failure) {
 } // namespace
 
 Block::Block(std::string name, Contract contract, std::shared_ptr<const Graph> graph,
-             Kernel kernel, bool handles_invalid, std::optional<NativeBinding> binding)
+             Kernel kernel, bool handles_invalid, std::optional<NativeBinding> binding,
+             std::shared_ptr<const std::vector<Element>> stored)
     : name(std::move(name)), contract(std::move(contract)), graph(std::move(graph)),
-      kernel(std::move(kernel)), handles_invalid(handles_invalid), native_binding(std::move(binding)) {
+      kernel(std::move(kernel)), handles_invalid(handles_invalid), native_binding(std::move(binding)),
+      stored_(std::move(stored)) {
     if (this->name.empty()) {
         throw std::invalid_argument("a block requires a name");
     }
@@ -261,6 +265,8 @@ const Block& inspect(const Block& block, const std::vector<std::string>& path) {
     }
     return *current;
 }
+
+namespace detail {
 
 struct Runner::EvaluationFrame {
     struct ResultPort {
@@ -406,7 +412,7 @@ struct Runner::EvaluationFrame {
             return failed_outputs(block, {job.location, "invalid inputs", std::move(causes)});
         }
         try {
-            Signals raw = block.kernel(arguments);
+            Signals raw = block.kernel(arguments, ExecutionContext(&Runner::evaluate));
             Signals checked;
             for (const auto& port : block.contract.outputs) {
                 checked.emplace(port.name, checked_signal(raw, port, job.location));
@@ -442,25 +448,33 @@ struct Runner::EvaluationFrame {
         std::exception_ptr error;
         auto worker = [&] {
             try {
+                std::array<std::size_t, 16> chunk;
                 while (true) {
-                    std::size_t job;
+                    std::size_t size;
                     {
                         std::unique_lock lock(mutex);
                         changed.wait(lock, [&] { return error || !ready.empty() || remaining == 0; });
                         if (error || remaining == 0) {
                             return;
                         }
-                        job = ready.back();
-                        ready.pop_back();
+                        size = std::clamp(ready.size() / count, std::size_t{1}, chunk.size());
+                        for (std::size_t i = 0; i < size; ++i) {
+                            chunk[i] = ready.back();
+                            ready.pop_back();
+                        }
                     }
-                    results[job] = invoke(jobs[job], results);
-                    // Publish the result through the queue lock before releasing its consumers.
+                    for (std::size_t i = 0; i < size; ++i) {
+                        const auto job = chunk[i];
+                        results[job] = invoke(jobs[job], results);
+                    }
                     {
                         std::lock_guard lock(mutex);
-                        --remaining;
-                        for (auto dependent : dependents[job]) {
-                            if (--waiting[dependent] == 0) {
-                                ready.push_back(dependent);
+                        remaining -= size;
+                        for (std::size_t i = 0; i < size; ++i) {
+                            for (auto dependent : dependents[chunk[i]]) {
+                                if (--waiting[dependent] == 0) {
+                                    ready.push_back(dependent);
+                                }
                             }
                         }
                     }
@@ -477,20 +491,7 @@ struct Runner::EvaluationFrame {
             }
         };
 
-        std::vector<std::jthread> workers;
-        workers.reserve(count);
-        try {
-            for (std::size_t i = 0; i < count; ++i) {
-                workers.emplace_back(worker);
-            }
-        } catch (...) {
-            {
-                std::lock_guard lock(mutex);
-                error = std::current_exception();
-            }
-            changed.notify_all();
-        }
-        workers.clear();
+        dispatch_workers(count, worker);
         if (error) {
             std::rethrow_exception(error);
         }
@@ -498,7 +499,7 @@ struct Runner::EvaluationFrame {
 
     Signals execute(const Outputs& ports, std::size_t workers) const {
         std::vector<Signals> results(jobs.size());
-        workers = std::min(workers, jobs.size());
+        workers = worker_count(jobs.size(), workers);
         if (workers > 1) {
             execute_parallel(workers, results);
         } else {
@@ -529,6 +530,15 @@ Signals Runner::read_parallel(const Signals& inputs, std::size_t workers,
     if (workers == 0) {
         throw std::invalid_argument("a read requires at least one worker");
     }
+    return read_with_policy(inputs, ports, workers);
+}
+
+Signals Runner::evaluate(BlockPtr root, const Signals& inputs, const std::vector<std::string>& ports) {
+    return Runner(std::move(root)).read_with_policy(inputs, ports, 0);
+}
+
+Signals Runner::read_with_policy(const Signals& inputs, const std::vector<std::string>& ports,
+                                 std::size_t workers) const {
     EvaluationFrame frame{*root_, inputs, samples_, {}, {}, {}};
     EvaluationFrame::Outputs outputs;
     for (const auto& port : ports) {
@@ -559,5 +569,12 @@ Signals Runner::trigger(const Signals& inputs, const std::vector<std::string>& p
     auto outputs = frame.execute(requested, 1);
     samples_.insert_or_assign(path, outputs);
     return outputs;
+}
+
+} // namespace detail
+
+Signals EmbeddedRuntime::evaluate(BlockPtr root, const Signals& inputs,
+                                  const std::vector<std::string>& ports) const {
+    return detail::Runner::evaluate(std::move(root), inputs, ports);
 }
 } // namespace peachpup::runtime

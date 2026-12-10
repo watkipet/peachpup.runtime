@@ -8,6 +8,7 @@
 #include <stdexcept>
 
 using namespace peachpup::runtime;
+using peachpup::runtime::detail::Runner;
 namespace fs = std::filesystem;
 
 namespace {
