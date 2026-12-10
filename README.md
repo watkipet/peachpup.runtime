@@ -26,6 +26,10 @@ See [extension loading](docs/extensions.md) for the host API and how to build an
 
 See [graph persistence](docs/persistence.md) for encoding, restoring, and inspecting saved block graphs and coordinating a native checkpoint.
 
+## App authoring skill
+
+[PeachPup Apps](skills/peachpup-apps/SKILL.md) guides Codex through block graph design, embedding, and project extension loading. Update the skill and validate its examples as part of any app-facing architecture or runtime change.
+
 ## License
 
 Apache License 2.0; see [LICENSE](LICENSE).
