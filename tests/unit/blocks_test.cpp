@@ -1,14 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <peachpup/blocks.hpp>
+#include <peachpup/embedded.hpp>
 
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <iostream>
 #include <mutex>
+#include <set>
 #include <stdexcept>
+#include <thread>
 
 using namespace peachpup::runtime;
+using peachpup::runtime::detail::Runner;
 
 void check(bool condition, const char* message) {
     if (!condition) {
@@ -81,7 +85,7 @@ void check_parallel_reads() {
 
 void check_agent_collections() {
     std::atomic<int> created{0}, completed{0};
-    auto creator = Block::agent("Create increment blocks", [&](const Value& value) {
+    auto creator = Block::agent("Create increment blocks", "Ordered increments", [&](const Value& value) {
         ++created;
         const auto number = std::get<std::int64_t>(value);
         if (number < 0) {
@@ -93,51 +97,96 @@ void check_agent_collections() {
                 return Signals{{"y", Value{number + 1}}};
             });
     });
-    auto collection = Block::collection("Ordered increments");
-    auto execute = Block::execute_collection("Execute increments", 2);
-    auto graph = Block::composite("Agent workflow", {{{"items", Type::collection}},
-        {{"graph", Type::block}, {"results", Type::collection}}},
-        {{{"agent", creator}, {"collection", collection}, {"execute", execute}},
-         {{{"", "items"}, {"agent", "items"}}, {{"agent", "blocks"}, {"collection", "blocks"}},
-          {{"collection", "graph"}, {"", "graph"}}, {{"collection", "graph"}, {"execute", "graph"}},
+    auto execute = Block::execute_collection("Execute increments");
+    auto graph = Block::composite("Agent workflow", {{{"items", Type::block}},
+        {{"graph", Type::block}, {"results", Type::block}}},
+        {{{"agent", creator}, {"execute", execute}},
+         {{{"", "items"}, {"agent", "items"}}, {{"agent", "graph"}, {"", "graph"}},
+          {{"agent", "graph"}, {"execute", "graph"}},
           {{"execute", "results"}, {"", "results"}}}});
-    const auto original = std::make_shared<const Collection>(std::vector<Element>{
+    const auto original = Block::values("Inputs", {
         {"z", Value{std::int64_t{30}}}, {"a", Value{std::int64_t{-1}}},
         {"collect-results", Value{std::int64_t{10}}}});
     const Signals items{{"items", Value{original}}};
     Runner workflow(graph);
     auto inspection = workflow.read(items, {"graph"});
     const auto& realized = std::get<BlockPtr>(std::get<Value>(inspection.at("graph")));
-    check(completed == 0 && inspect(*realized, {"z"}).name == "Increment" &&
+    check(completed == 0 && realized->name == "Ordered increments" &&
+              realized->graph && realized->graph->children.size() == 4 &&
+              inspect(*realized, {"z"}).name == "Increment" &&
               mermaid(*realized).find("collect-results-") != std::string::npos,
           "reading the graph must expose generated blocks without running them");
     auto work = Runner(creator).read(items);
-    const auto& work_list = std::get<CollectionPtr>(std::get<Value>(work.at("blocks")));
+    const auto& emitted = std::get<BlockPtr>(std::get<Value>(work.at("graph")));
     const auto copy = work;
-    check(std::get<CollectionPtr>(std::get<Value>(copy.at("blocks"))) == work_list,
-          "collections should share immutable storage when copied");
+    check(std::get<BlockPtr>(std::get<Value>(copy.at("graph"))) == emitted &&
+              inspect(*emitted, {"z"}).name == "Increment",
+          "the agent must emit a shared, immutable block containing the work");
     auto results = Runner(execute).read({{"graph", Value{realized}}});
-    const auto& entries = std::get<CollectionPtr>(std::get<Value>(results.at("results")))->elements;
+    const auto& output = std::get<BlockPtr>(std::get<Value>(results.at("results")));
+    const auto entries = read_values(output);
+    check(inspect(*output, {"z"}).name == "Stored value",
+          "results must be contained in the returned block");
     check(entries.size() == 3 && entries[0].name == "z" && integer(entries[0].signal) == 31 &&
               entries[1].name == "a" && std::get<Failure>(entries[1].signal).message == "negative input" &&
               entries[2].name == "collect-results" && integer(entries[2].signal) == 11 &&
-              completed == 2 && integer(original->elements[0].signal) == 30,
+              completed == 2 && integer(read_values(original).front().signal) == 30,
           "the executor must retain input order, individual errors and original data");
-    const auto empty = std::make_shared<const Collection>(std::vector<Element>{});
+    const auto empty = Block::values("No items", {});
     auto empty_results = workflow.read({{"items", Value{empty}}}, {"results"});
-    check(std::get<CollectionPtr>(std::get<Value>(empty_results.at("results")))->elements.empty(),
+    check(read_values(std::get<BlockPtr>(std::get<Value>(empty_results.at("results")))).empty(),
           "empty collections must execute without work");
-    auto invalid = workflow.read({{"items", Value{CollectionPtr{}}}}, {"results"});
-    check(std::holds_alternative<Failure>(invalid.at("results")), "null collection values must be rejected");
+    auto invalid = workflow.read({{"items", Value{BlockPtr{}}}}, {"results"});
+    check(std::holds_alternative<Failure>(invalid.at("results")), "null block values must be rejected");
     auto before = created.load();
     auto both = workflow.read(items);
     check(created == before + 3 && completed == 4 && both.contains("graph") && both.contains("results"),
           "view and results from one read must share the agent's work");
 }
 
+void check_managed_execution() {
+    const Contract unary{{{"x", Type::integer}}, {{"y", Type::integer}}};
+    std::mutex mutex;
+    std::set<std::thread::id> threads;
+    auto leaf = Block::primitive("Record executor thread", unary, [&](const Signals& in) {
+        std::lock_guard lock(mutex);
+        threads.insert(std::this_thread::get_id());
+        return Signals{{"y", in.at("x")}};
+    });
+    std::vector<std::string> names;
+    Signals input;
+    for (std::int64_t i = 0; i < 64; ++i) {
+        auto name = std::to_string(i);
+        input.emplace(name, Value{i});
+        names.push_back(std::move(name));
+    }
+    auto nested = Block::map("Nested batch", leaf, names);
+    auto dispatch = Block::primitive("Submit nested work", unary,
+        [nested, input](const Signals& in, const ExecutionContext& execution) {
+            const auto result = execution.evaluate(nested, input);
+            if (result != input) {
+                throw std::logic_error("nested evaluation changed its results");
+            }
+            return Signals{{"y", in.at("x")}};
+        });
+    auto outer = Block::map("Outer batch", dispatch, names);
+    check(EmbeddedRuntime{}.evaluate(outer, input) == input && !threads.empty() && threads.size() <= 8,
+          "nested evaluation must complete within the runtime worker budget");
+
+    auto values = Block::values("Named data", {{"value", Value{std::int64_t{1}}}});
+    check(values->stored_values() && integer(values->stored_values()->front().signal) == 1,
+          "stored values are available without evaluating a graph");
+    auto alternate = values->with_kernel([](const Signals&) {
+        return Signals{{"value", Value{std::int64_t{2}}}};
+    });
+    check(!alternate->stored_values() && integer(read_values(alternate).front().signal) == 2,
+          "stored data access must respect a replacement kernel");
+}
+
 int main() try {
     check_parallel_reads();
     check_agent_collections();
+    check_managed_execution();
     const Contract unary{{{"x", Type::integer}}, {{"y", Type::integer}}};
     int calls = 0;
     auto increment = Block::primitive("Increment", unary, [&](const Signals& in) {

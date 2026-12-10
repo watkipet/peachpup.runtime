@@ -11,7 +11,7 @@ namespace {
 
 constexpr std::pair<Type, std::string_view> types[] = {
     {Type::boolean, "boolean"}, {Type::integer, "integer"}, {Type::text, "text"},
-    {Type::block, "block"}, {Type::collection, "collection"},
+    {Type::block, "block"},
     {Type::graph_description, "graph-description"}
 };
 
@@ -273,7 +273,7 @@ GraphDescriptionPtr decode(std::string_view document) {
 
 } // namespace
 
-extern "C" PEACHPUP_EXPORT void peachpup_codec_cpp_v1(GraphCodec* codec) {
+extern "C" PEACHPUP_EXPORT void peachpup_codec_cpp_v3(GraphCodec* codec) {
     auto encoder = Block::primitive("Encode PeachPup graph text",
         {{{"description", Type::graph_description}}, {{"document", Type::text}}},
         [](const Signals& inputs) {

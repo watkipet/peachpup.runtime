@@ -9,6 +9,7 @@ option(PEACHPUP_BUILD_STANDALONE "Build the standalone simulated OS executable" 
 add_library(peachpup_runtime STATIC
   src/core/runtime.cpp
   src/core/extensions.cpp
+  src/core/scheduler.cpp
   src/graph/blocks.cpp
   src/graph/collections.cpp
   src/graph/view.cpp

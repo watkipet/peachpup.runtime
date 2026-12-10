@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include <concepts>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -9,22 +10,22 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <type_traits>
+#include <utility>
 #include <variant>
 #include <vector>
 
 namespace peachpup::runtime {
 
-enum class Type { boolean, integer, text, block, collection, graph_description };
+enum class Type { boolean, integer, text, block, graph_description };
 enum class Evaluation { functional, clocked };
 
 class Block;
-class Collection;
+class Simulator;
 struct GraphDescription;
 using BlockPtr = std::shared_ptr<const Block>;
-using CollectionPtr = std::shared_ptr<const Collection>;
 using GraphDescriptionPtr = std::shared_ptr<const GraphDescription>;
-using Value = std::variant<bool, std::int64_t, std::string, BlockPtr, CollectionPtr,
-                           GraphDescriptionPtr>;
+using Value = std::variant<bool, std::int64_t, std::string, BlockPtr, GraphDescriptionPtr>;
 
 struct Failure {
     std::string block;
@@ -35,18 +36,56 @@ struct Failure {
 
 using Signal = std::variant<Value, Failure>;
 using Signals = std::map<std::string, Signal, std::less<>>;
-using Kernel = std::function<Signals(const Signals&)>;
 using BlockFactory = std::function<BlockPtr(const Value&)>;
+
+namespace detail {
+class Runner;
+}
+
+class ExecutionContext {
+public:
+    // Evaluate dynamically generated work in the current runtime scope.
+    [[nodiscard]] Signals evaluate(BlockPtr root, const Signals& inputs = {},
+                                   const std::vector<std::string>& ports = {}) const {
+        return dispatch_(std::move(root), inputs, ports);
+    }
+
+private:
+    friend class detail::Runner;
+    using Dispatch = Signals (*)(BlockPtr, const Signals&, const std::vector<std::string>&);
+    explicit ExecutionContext(Dispatch dispatch) : dispatch_(dispatch) {}
+    Dispatch dispatch_;
+};
+
+class Kernel {
+public:
+    Kernel() = default;
+
+    template<class Function>
+        requires (!std::same_as<std::remove_cvref_t<Function>, Kernel> &&
+                  (std::invocable<Function&, const Signals&, const ExecutionContext&> ||
+                   std::invocable<Function&, const Signals&>))
+    Kernel(Function&& function) {
+        if constexpr (std::invocable<Function&, const Signals&, const ExecutionContext&>) {
+            function_ = std::forward<Function>(function);
+        } else {
+            function_ = [function = std::forward<Function>(function)](
+                const Signals& inputs, const ExecutionContext&) mutable { return function(inputs); };
+        }
+    }
+
+    [[nodiscard]] explicit operator bool() const noexcept { return static_cast<bool>(function_); }
+    Signals operator()(const Signals& inputs, const ExecutionContext& context) const {
+        return function_(inputs, context);
+    }
+
+private:
+    std::function<Signals(const Signals&, const ExecutionContext&)> function_;
+};
 
 struct Element {
     std::string name;
     Signal signal;
-};
-
-class Collection final {
-public:
-    explicit Collection(std::vector<Element> elements);
-    const std::vector<Element> elements;
 };
 
 struct Port {
@@ -100,17 +139,23 @@ public:
     // Wire one instance of a functional, single-input, single-output block per name.
     // Both boundary ports for an instance use its name. The batch must be nonempty.
     static BlockPtr map(std::string name, BlockPtr item, const std::vector<std::string>& instances);
-    // Convert each entry on "items" into a work block in the ordered "blocks" output.
-    static BlockPtr agent(std::string name, BlockFactory factory);
-    // Assemble "blocks" into an executable, zero-input composite on "graph".
-    static BlockPtr collection(std::string name);
+    // Expose each named signal through a child block and a boundary port.
+    static BlockPtr values(std::string name, std::vector<Element> elements);
+    // Create a work block per item and emit their enclosing collection block on "graph".
+    static BlockPtr agent(std::string name, std::string collection_name, BlockFactory factory);
+    // Contain named work blocks in an executable composite with an ordered "results" output.
+    static BlockPtr collection(std::string name, std::vector<Child> children);
     // Read an executable collection on "graph" and emit its ordered "results".
-    static BlockPtr execute_collection(std::string name, std::size_t workers);
+    static BlockPtr execute_collection(std::string name);
 
     // Select a native kernel for a functional graph while retaining its drill-down.
     [[nodiscard]] BlockPtr with_kernel(Kernel kernel, bool handles_invalid = false) const;
     [[nodiscard]] BlockPtr with_binding(NativeBinding binding) const;
     [[nodiscard]] bool is_functional() const;
+    // Borrow immutable elements of a block built by values() while retaining the block.
+    [[nodiscard]] const std::vector<Element>* stored_values() const noexcept {
+        return stored_.get();
+    }
 
     const std::string name;
     const Contract contract;
@@ -121,13 +166,17 @@ public:
 
 private:
     Block(std::string, Contract, std::shared_ptr<const Graph>, Kernel, bool,
-          std::optional<NativeBinding> = {});
+          std::optional<NativeBinding> = {}, std::shared_ptr<const std::vector<Element>> = {});
+    const std::shared_ptr<const std::vector<Element>> stored_;
 };
 
 [[nodiscard]] std::string describe(const Block& block);
 [[nodiscard]] std::string mermaid(const Block& block);
 [[nodiscard]] const Block& inspect(const Block& block, const std::vector<std::string>& path);
+// Read a functional block with no inputs in the order of its declared output ports.
+[[nodiscard]] std::vector<Element> read_values(BlockPtr block);
 
+namespace detail {
 class Runner {
 public:
     explicit Runner(BlockPtr root);
@@ -139,20 +188,25 @@ public:
     // triggers on the same runner require caller synchronization around mutation.
     [[nodiscard]] Signals read_parallel(const Signals& inputs, std::size_t workers,
                                         const std::vector<std::string>& ports = {}) const;
+    [[nodiscard]] static Signals evaluate(BlockPtr root, const Signals& inputs,
+                                          const std::vector<std::string>& ports);
     // A clocked root publishes its last triggered outputs. Clocked children can be
     // triggered by their path of instance names, relative to the root.
     [[nodiscard]] Signals trigger(const Signals& inputs,
                                   const std::vector<std::string>& path = {});
 
 private:
-    friend class Simulator;
+    friend class peachpup::runtime::Simulator;
     using Path = std::vector<std::string>;
     using Samples = std::map<Path, Signals>;
     struct EvaluationFrame;
+    [[nodiscard]] Signals read_with_policy(const Signals&, const std::vector<std::string>&,
+                                           std::size_t workers) const;
 
     BlockPtr root_;
     Samples samples_;
 };
+} // namespace detail
 
 // A single-node virtual clock. Equal-time triggers run in insertion order.
 class Simulator {
@@ -176,7 +230,7 @@ private:
         Signals inputs;
         std::vector<std::string> path;
     };
-    Runner runner_;
+    detail::Runner runner_;
     Tick now_ = 0;
     std::multimap<Tick, Trigger> pending_;
 };

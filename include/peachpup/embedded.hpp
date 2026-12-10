@@ -16,6 +16,8 @@ private:
 
 class EmbeddedRuntime {
 public:
+    [[nodiscard]] Signals evaluate(BlockPtr root, const Signals& inputs = {},
+                                   const std::vector<std::string>& ports = {}) const;
     [[nodiscard]] NativeModule load_native(const std::filesystem::path& library) const;
     [[nodiscard]] GraphCodec load_codec(const std::filesystem::path& library) const;
 };

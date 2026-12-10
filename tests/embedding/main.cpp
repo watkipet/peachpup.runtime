@@ -18,18 +18,18 @@ int main(int argc, char** argv) try {
         EmbeddedRuntime first, second;
         echo = first.load_native(argv[1]).create({"fixture.echo"});
         auto rejecting = second.load_native(argv[1]).create({"fixture.echo", 1, "error"});
-        const auto invalid = Runner(rejecting).read({{"source", Value{std::string("hello")}}});
+        const auto invalid = second.evaluate(rejecting, {{"source", Value{std::string("hello")}}});
         check(std::get<Failure>(invalid.at("result")).message == "fixture rejected input",
               "independent modules should use their own configuration");
 
         auto graph = second.load_native(argv[2]).create({"fixture.factory", 1, "module still loaded"});
-        const auto output = Runner(graph).read({});
+        const auto output = first.evaluate(graph);
         produced = std::get<BlockPtr>(std::get<Value>(output.at("graph")));
     }
-    auto echoed = Runner(echo).read({{"source", Value{std::string("a\0b", 3)}}});
+    auto echoed = EmbeddedRuntime{}.evaluate(echo, {{"source", Value{std::string("a\0b", 3)}}});
     check(std::get<std::string>(std::get<Value>(echoed.at("result"))) == std::string("a\0b", 3),
           "C ABI must retain the module and copy all bytes");
-    auto result = Runner(produced).read({});
+    auto result = EmbeddedRuntime{}.evaluate(produced);
     check(std::get<std::string>(std::get<Value>(result.at("message"))) == "module still loaded",
           "a dynamically produced C++ block must retain its library after the host scope ends");
     try {
