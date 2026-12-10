@@ -3,7 +3,7 @@ project(PeachPupEmbeddedConsumer LANGUAGES C CXX)
 include(CTest)
 
 add_subdirectory("${PEACHPUP_RUNTIME_SOURCE}" runtime EXCLUDE_FROM_ALL)
-if(TARGET peachpup-runtime OR TARGET peachpup_graph_text)
+if(TARGET peachpup-runtime OR TARGET peachpup_graph_text OR TARGET peachpup_viewer)
   message(FATAL_ERROR "The independent embedded project must build the core by itself")
 endif()
 

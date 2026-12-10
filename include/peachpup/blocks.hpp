@@ -219,6 +219,7 @@ public:
     };
 
     explicit Simulator(BlockPtr root);
+    [[nodiscard]] const Block& graph() const { return *runner_.root_; }
     [[nodiscard]] Tick now() const noexcept;
     void schedule(Tick time, Signals inputs, std::vector<std::string> path = {});
     [[nodiscard]] std::vector<Sample> run_until(Tick time);

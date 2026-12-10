@@ -20,11 +20,12 @@ flowchart TD
     API --> Native[Optional native block libraries]
     API --> Codec[Optional graph codec libraries]
     API --> Platform[Host library loader]
+    Viewer[Optional browser viewer] --> Core
 ```
 
 The core owns graph definitions, inspection, execution, virtual time, and format-independent persistence. The embedded host interface exposes the same runtime to a conventional application. That application chooses its graphs, manages inputs and execution, and loads the extensions it needs. Embedded applications submit their graphs through `EmbeddedRuntime::evaluate`. The runtime owns evaluation and scheduling. Separate simulator instances hold independent samples and event queues.
 
-The simulated OS bootstrap reads a stored graph, resolves its explicitly registered native implementations, and establishes a simulator. The standalone executable uses the bootstrap. Platform-specific library loading is isolated behind a common interface. [Extension loading](extensions.md)
+The simulated OS bootstrap reads a stored graph, resolves its explicitly registered native implementations, and establishes a simulator. The standalone executable uses the bootstrap. Platform-specific library loading is isolated behind a common interface. The optional browser viewer takes a read-only logical snapshot through the public runtime API and serves a JavaScript interface on loopback. [Extension loading](extensions.md) · [Browser viewer](viewer.md)
 
 ## Proposed operating modes
 

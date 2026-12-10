@@ -12,6 +12,10 @@ For a scalar leaf in C or another language with C interoperability, the v1 C int
 
 At this revision, `Block::values` makes a composite with one named child and typed output per entry. `Block::agent` reads an input block, creates work blocks, and emits their enclosing composite. For assembly from known children, call `Block::collection`. Run a batch through `Block::execute_collection` and use `read_values` to read result ports in declaration order. Use `EmbeddedRuntime::evaluate` at the application boundary and the supplied `ExecutionContext::evaluate` for generated work inside a native kernel. Use `Block::stored_values` to inspect a stored record without evaluating it. Inputs, work, and results all travel on ports of type `block`. The graph text codec requires that type spelling at the collection boundary.
 
+## Browser drill-down
+
+An application can link `PeachPup::Viewer` with `PEACHPUP_BUILD_VIEWER` and start a `peachpup::viewer::GraphViewer` for an instantiated graph. Keep the viewer alive while the browser should be able to inspect the graph. Bindings and kernel implementation details stay out of the viewer’s logical graph snapshot. [Viewer API](https://github.com/watkipet/peachpup.runtime/blob/graph-web-viewer/docs/viewer.md)
+
 ## Working examples
 
 - `tests/embedding` in the runtime checkout is an independent CMake consumer. It loads C and C++ modules and tests the simulated OS with `echo.ppgraph`. The runtime's `runtime.embedding` CTest configures, builds, and exercises the consumer.

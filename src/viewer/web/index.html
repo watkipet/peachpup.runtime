@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PeachPup Graph Viewer</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand"><span class="mark" aria-hidden="true"></span><span>PeachPup</span></div>
+    <div class="topbar-divider"></div>
+    <h1>Graph viewer</h1>
+  </header>
+  <main class="workspace">
+    <aside class="sidebar" aria-label="Graph navigation">
+      <h2>Blocks</h2>
+      <div class="search">
+        <label for="search" class="sr-only">Find a block</label>
+        <input id="search" type="search" placeholder="Find a block">
+        <kbd aria-hidden="true">/</kbd>
+      </div>
+      <nav id="tree" aria-label="Block hierarchy"></nav>
+    </aside>
+    <section class="diagram" aria-label="Graph diagram">
+      <header class="canvas-header">
+        <nav id="breadcrumbs" aria-label="Graph path"></nav>
+        <div id="stats" class="stats" aria-live="polite"></div>
+      </header>
+      <div id="viewport" class="viewport">
+        <div id="stage" class="stage"></div>
+        <p id="status" role="status">Loading graph…</p>
+      </div>
+      <div class="controls" aria-label="Zoom controls">
+        <button type="button" id="zoom-out" aria-label="Zoom out">−</button>
+        <output id="zoom" aria-label="Current zoom">100%</output>
+        <button type="button" id="zoom-in" aria-label="Zoom in">+</button>
+        <button type="button" id="fit">Fit</button>
+      </div>
+    </section>
+    <aside id="details" class="details" aria-label="Block details"></aside>
+  </main>
+</body>
+</html>

@@ -1,0 +1,9 @@
+// SPDX-License-Identifier: Apache-2.0
+#pragma once
+#include <string_view>
+
+namespace peachpup::viewer::assets {
+inline constexpr std::string_view html = R"pp_viewer(@VIEWER_HTML@)pp_viewer";
+inline constexpr std::string_view styles = R"pp_viewer(@VIEWER_STYLES@)pp_viewer";
+inline constexpr std::string_view script = R"pp_viewer(@VIEWER_SCRIPT@)pp_viewer";
+}
