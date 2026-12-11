@@ -24,6 +24,8 @@ See [architecture](docs/architecture.md) for block authoring, inspection, and th
 
 See [extension loading](docs/extensions.md) for the host API and how to build and deploy native block and codec libraries.
 
+See [browser graph viewer](docs/viewer.md) to open a saved graph interactively or embed the viewer in an application.
+
 See [graph persistence](docs/persistence.md) for encoding, restoring, and inspecting saved block graphs and coordinating a native checkpoint.
 
 ## App authoring skill

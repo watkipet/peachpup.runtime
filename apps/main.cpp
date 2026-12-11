@@ -2,6 +2,9 @@
 #include <peachpup/embedded.hpp>
 #include <peachpup/os.hpp>
 #include <peachpup/runtime.hpp>
+#ifdef PEACHPUP_HAS_VIEWER
+#include <peachpup/viewer.hpp>
+#endif
 
 #include <charconv>
 #include <iostream>
@@ -9,11 +12,14 @@
 namespace {
 using namespace peachpup::runtime;
 
+enum class Web { off, open, serve };
+
 struct Options {
     std::filesystem::path codec;
     std::map<std::string, NativeModule, std::less<>> modules;
     Signals inputs;
     bool trigger = false;
+    Web web = Web::off;
 };
 
 Options options(EmbeddedRuntime& runtime, int argc, char** argv) {
@@ -35,6 +41,11 @@ Options options(EmbeddedRuntime& runtime, int argc, char** argv) {
             }
         } else if (option == "--trigger") {
             result.trigger = true;
+        } else if (option == "--web" || option == "--web-no-open") {
+            if (result.web != Web::off) {
+                throw std::invalid_argument("specify only one browser option");
+            }
+            result.web = option == "--web" ? Web::open : Web::serve;
         } else if (option == "--text" || option == "--integer" || option == "--boolean") {
             const std::string port = argument();
             const std::string_view raw = argument();
@@ -105,20 +116,41 @@ int main(int argc, char** argv) try {
         return 0;
     }
     const std::string_view command = argv[1];
-    if (argc < 3 || (command != "--inspect-graph" && command != "--mermaid-graph" && command != "--run-graph")) {
-        std::cerr << "Usage: peachpup-runtime --inspect-graph|--mermaid-graph|--run-graph FILE "
-                     "[--codec LIB] [--native KEY LIB] [--text|--integer|--boolean PORT VALUE] [--trigger]\n";
+    if (argc < 3 || (command != "--inspect-graph" && command != "--mermaid-graph" &&
+                    command != "--view-graph" && command != "--run-graph")) {
+        std::cerr << "Usage: peachpup-runtime --inspect-graph|--mermaid-graph|--view-graph|--run-graph FILE "
+                     "[--codec LIB] [--native KEY LIB] [--text|--integer|--boolean PORT VALUE] "
+                     "[--trigger] [--web|--web-no-open]\n";
         return 2;
     }
 
     EmbeddedRuntime runtime;
     auto flags = options(runtime, argc, argv);
+    if (command == "--view-graph" && flags.web == Web::off) {
+        flags.web = Web::open;
+    }
+#ifndef PEACHPUP_HAS_VIEWER
+    if (flags.web != Web::off) {
+        throw std::invalid_argument("rebuild with PEACHPUP_BUILD_VIEWER enabled");
+    }
+#endif
+    if (flags.web != Web::off && command != "--run-graph" && command != "--view-graph") {
+        throw std::invalid_argument("use --view-graph or --run-graph with the browser option");
+    }
     auto codec = runtime.load_codec(flags.codec);
     if (command == "--inspect-graph" || command == "--mermaid-graph") {
         const auto graph = os::inspect_file(argv[2], codec);
         std::cout << (command == "--inspect-graph" ? describe(*graph) : mermaid(*graph));
         return 0;
     }
+#ifdef PEACHPUP_HAS_VIEWER
+    if (command == "--view-graph") {
+        peachpup::viewer::GraphViewer viewer(*os::inspect_file(argv[2], codec));
+        peachpup::viewer::announce(viewer, flags.web == Web::open, std::cerr);
+        viewer.wait();
+        return 0;
+    }
+#endif
 
     auto vm = os::boot(argv[2], codec, [&](const NativeBinding& native, const Contract& required) -> Kernel {
         auto module = flags.modules.find(native.key);
@@ -131,11 +163,28 @@ int main(int argc, char** argv) try {
         }
         return block->kernel;
     });
+#ifdef PEACHPUP_HAS_VIEWER
+    std::unique_ptr<peachpup::viewer::GraphViewer> viewer;
+    if (flags.web != Web::off) {
+        viewer = std::make_unique<peachpup::viewer::GraphViewer>(vm.graph());
+        peachpup::viewer::announce(*viewer, flags.web == Web::open, std::cerr);
+    }
+#endif
+    Signals outputs;
     if (flags.trigger) {
         vm.schedule(0, std::move(flags.inputs));
-        return print(vm.run_until(0).front().outputs) ? 0 : 1;
+        outputs = std::move(vm.run_until(0).front().outputs);
+    } else {
+        outputs = vm.read(flags.inputs);
     }
-    return print(vm.read(flags.inputs)) ? 0 : 1;
+    const bool success = print(outputs);
+#ifdef PEACHPUP_HAS_VIEWER
+    if (viewer && success) {
+        std::cout.flush();
+        viewer->wait();
+    }
+#endif
+    return success ? 0 : 1;
 } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';
     return 1;
