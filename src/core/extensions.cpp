@@ -46,11 +46,21 @@ BlockPtr retain(const BlockPtr& source, const LibraryPtr& library, Definitions& 
         return it->second;
     }
     if (const auto* stored = source->stored_values()) {
-        auto entries = *stored;
-        for (auto& entry : entries) {
-            retain_values(entry.signal, library, definitions);
+        BlockPtr block;
+        if (source->graph) {
+            std::vector<Child> children;
+            for (const auto& child : source->graph->children) {
+                children.push_back({child.name, retain(child.block, library, definitions)});
+            }
+            block = Block::values_from_children(source->name, std::move(children), source->type_id);
+        } else {
+            auto signal = stored->front().signal;
+            retain_values(signal, library, definitions);
+            block = Block::constant(source->name, source->contract.outputs.front(), std::move(signal));
+            if (!source->type_id.empty()) {
+                block = block->with_type(source->type_id);
+            }
         }
-        auto block = Block::values(source->name, std::move(entries));
         definitions.emplace(source.get(), block);
         return block;
     }
@@ -85,6 +95,9 @@ BlockPtr retain(const BlockPtr& source, const LibraryPtr& library, Definitions& 
     }
     if (source->native_binding) {
         block = block->with_binding(*source->native_binding);
+    }
+    if (!source->type_id.empty()) {
+        block = block->with_type(source->type_id);
     }
     definitions.emplace(source.get(), block);
     return block;
@@ -216,7 +229,7 @@ BlockPtr NativeModule::create(const NativeBinding& binding) const {
 
 NativeModule EmbeddedRuntime::load_native(const std::filesystem::path& path) const {
     auto library = std::make_shared<const Library>(path);
-    auto cpp = reinterpret_cast<CppModuleEntry>(library->symbol("peachpup_native_cpp_v3"));
+    auto cpp = reinterpret_cast<CppModuleEntry>(library->symbol("peachpup_native_cpp_v4"));
     auto scalar = reinterpret_cast<pp_library_v1>(library->symbol("peachpup_native_c_v1"));
     if (!cpp && !scalar) {
         throw std::invalid_argument("library has no supported native block entry point: " + path.string());
@@ -226,7 +239,7 @@ NativeModule EmbeddedRuntime::load_native(const std::filesystem::path& path) con
 
 GraphCodec EmbeddedRuntime::load_codec(const std::filesystem::path& path) const {
     auto library = std::make_shared<const Library>(path);
-    auto entry = reinterpret_cast<CppCodecEntry>(library->symbol("peachpup_codec_cpp_v3"));
+    auto entry = reinterpret_cast<CppCodecEntry>(library->symbol("peachpup_codec_cpp_v4"));
     if (!entry) {
         throw std::invalid_argument("library has no supported graph codec entry point: " + path.string());
     }

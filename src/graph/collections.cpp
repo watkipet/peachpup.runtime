@@ -68,33 +68,68 @@ BlockPtr create_work_item(const Element& entry, const BlockFactory& factory) {
 
 } // namespace
 
-BlockPtr Block::values(std::string name, std::vector<Element> elements) {
-    auto stored = std::make_shared<const std::vector<Element>>(std::move(elements));
-    Contract contract;
-    Graph graph;
-    bool valid = true;
-    for (std::size_t i = 0; i < stored->size(); ++i) {
-        const auto& [key, signal] = (*stored)[i];
-        const auto type = signal_type(signal);
+BlockPtr Block::values(std::string name, std::vector<Element> elements, std::string type) {
+    std::vector<Child> children;
+    children.reserve(elements.size());
+    for (auto& [key, signal] : elements) {
+        auto field_type = signal_type(signal);
+        std::string block_type;
         if (const auto* value = std::get_if<Value>(&signal)) {
             if (const auto* block = std::get_if<BlockPtr>(value)) {
-                valid &= static_cast<bool>(*block);
-            } else if (const auto* description = std::get_if<GraphDescriptionPtr>(value)) {
-                valid &= static_cast<bool>(*description);
+                if (*block) block_type = (*block)->type_id;
+                else signal = Failure{"/" + key, "wrong value type at port value", {}};
+            } else if (const auto* description = std::get_if<GraphDescriptionPtr>(value); description && !*description) {
+                signal = Failure{"/" + key, "wrong value type at port value", {}};
             }
         }
-        auto child = primitive("Stored value", {{}, {{"value", type}}},
-            [stored, i](const Signals&) {
-                return Signals{{"value", (*stored)[i].signal}};
-            });
-        contract.outputs.push_back({key, type});
-        graph.children.push_back({key, std::move(child)});
-        graph.connections.push_back({{key, "value"}, {"", key}});
+        auto child = constant("Stored value", {"value", field_type, std::move(block_type)}, std::move(signal));
+        children.push_back({std::move(key), std::move(child)});
     }
-    // Each child and its boundary port are generated together. The block
-    // constructor validates the names and types on that boundary.
+    return values_from_children(std::move(name), std::move(children), std::move(type));
+}
+
+BlockPtr Block::values_from_children(std::string name, std::vector<Child> children, std::string type) {
+    Contract contract;
+    Graph graph{std::move(children), {}};
+    auto stored = std::make_shared<std::vector<Element>>();
+    stored->reserve(graph.children.size());
+    for (const auto& [key, child] : graph.children) {
+        if (!child || child->graph || !child->stored_values()) {
+            throw std::invalid_argument("stored field requires a constant block: " + key);
+        }
+        const auto& output = child->contract.outputs.front();
+        contract.outputs.push_back({key, output.type, output.block_type});
+        graph.connections.push_back({{key, output.name}, {"", key}});
+        stored->push_back({key, child->stored_values()->front().signal});
+    }
     return BlockPtr(new Block(std::move(name), std::move(contract),
-        std::make_shared<const Graph>(std::move(graph)), {}, false, {}, valid ? stored : nullptr));
+        std::make_shared<const Graph>(std::move(graph)), {}, false, {}, std::move(stored), std::move(type)));
+}
+
+BlockPtr Block::with_values(const Signals& changes) const {
+    if (!stored_) {
+        throw std::invalid_argument("block has no stored properties");
+    }
+    if (!graph) {
+        if (changes.size() != 1 || !changes.contains(contract.outputs.front().name)) {
+            throw std::invalid_argument("constant modification requires its one stored property");
+        }
+        return constant(name, contract.outputs.front(), changes.begin()->second)->with_type(type_id);
+    }
+    auto children = graph->children;
+    for (const auto& [key, signal] : changes) {
+        const auto child = std::ranges::find(children, key, &Child::name);
+        if (child == children.end()) {
+            throw std::invalid_argument("unknown stored property " + key);
+        }
+        const auto& original = child->block;
+        auto edited = constant(original->name, original->contract.outputs.front(), signal);
+        if (!original->type_id.empty()) {
+            edited = edited->with_type(original->type_id);
+        }
+        child->block = std::move(edited);
+    }
+    return values_from_children(name, std::move(children), type_id);
 }
 
 std::vector<Element> read_values(BlockPtr block) {
@@ -119,7 +154,9 @@ BlockPtr Block::collection(std::string name, std::vector<Child> children) {
     std::string collector = "collect-results";
     for (const auto& child : graph.children) {
         validate_work_item(child.block);
-        ports.push_back({child.name, child.block->contract.outputs.front().type});
+        auto port = child.block->contract.outputs.front();
+        port.name = child.name;
+        ports.push_back(std::move(port));
     }
     const bool has_collector_name = std::ranges::any_of(ports, [&](const Port& port) {
         return port.name == collector;
@@ -164,6 +201,34 @@ BlockPtr Block::agent(std::string name, std::string collection_name, BlockFactor
             children.reserve(items.size());
             for (const auto& entry : items) {
                 children.push_back({entry.name, create_work_item(entry, factory)});
+            }
+            return Signals{{"graph", Value{collection(collection_name, std::move(children))}}};
+        });
+}
+
+BlockPtr Block::agent(std::string name, std::string collection_name, BlockPtr factory) {
+    if (!factory || !factory->graph || !factory->is_functional() || factory->contract.inputs.size() != 1 ||
+        factory->contract.outputs.size() != 1 || factory->contract.outputs.front().type != Type::block) {
+        throw std::invalid_argument("an agent needs a functional factory with one input and one block output");
+    }
+    return primitive(std::move(name), {{{"items", Type::block}}, {{"graph", Type::block}}},
+        [collection_name = std::move(collection_name), factory = std::move(factory)](
+            const Signals& signals, const ExecutionContext& execution) {
+            const auto& input = factory->contract.inputs.front().name;
+            const auto& output = factory->contract.outputs.front().name;
+            BlockFactory create = [&](const Value& item) {
+                auto results = execution.evaluate(factory, {{input, item}});
+                auto& signal = results.at(output);
+                if (const auto* failure = std::get_if<Failure>(&signal)) {
+                    return failed_item(*failure);
+                }
+                return std::get<BlockPtr>(std::get<Value>(signal));
+            };
+            const auto items = read_values(std::get<BlockPtr>(value_at(signals, "items")));
+            std::vector<Child> children;
+            children.reserve(items.size());
+            for (const auto& entry : items) {
+                children.push_back({entry.name, create_work_item(entry, create)});
             }
             return Signals{{"graph", Value{collection(collection_name, std::move(children))}}};
         });

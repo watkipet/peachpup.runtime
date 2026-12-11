@@ -183,7 +183,40 @@ void check_managed_execution() {
           "stored data access must respect a replacement kernel");
 }
 
+void check_template_factories() {
+    auto prototype = Block::values("String block", {
+        {"value", Value{std::string("template")}}, {"priority", Value{std::int64_t{7}}}},
+        "example.String");
+    auto factory = Block::factory("Make string", prototype, {{"value", Type::text}});
+    check(factory->graph && factory->graph->children.size() == 2, "factory is a composite with a template and modifier");
+    const EmbeddedRuntime runtime;
+    const auto made = runtime.evaluate(factory, {{"value", Value{std::string("result")}}});
+    const auto result = std::get<BlockPtr>(std::get<Value>(made.at("block")));
+    check(result != prototype && result->type_id == prototype->type_id &&
+        &inspect(*result, {"priority"}) == &inspect(*prototype, {"priority"}) &&
+        &inspect(*result, {"value"}) != &inspect(*prototype, {"value"}) &&
+        std::get<std::string>(std::get<Value>(runtime.evaluate(result).at("value"))) == "result" &&
+        std::get<std::string>(std::get<Value>(runtime.evaluate(prototype).at("value"))) == "template",
+        "modification replaces only the targeted property and leaves the template unchanged");
+    auto external = Block::factory("Use supplied template", "example.String", {{"value", Type::text}});
+    auto wrong = runtime.evaluate(external,
+        {{"template", Value{prototype->with_type("example.Other")}}, {"value", Value{std::string("wrong")}}});
+    check(std::holds_alternative<Failure>(wrong.at("block")),
+          "same-shape blocks of another nominal type are rejected");
+    auto supplied = runtime.evaluate(external,
+        {{"template", Value{prototype}}, {"value", Value{std::string("supplied")}}});
+    check(std::holds_alternative<Value>(supplied.at("block")), "accept a nominally typed template on a port");
+    try {
+        (void)prototype->with_values({{"value", Value{std::string("changed")}},
+                                       {"priority", Value{std::string("wrong type")}}});
+        throw std::logic_error("invalid replacement was accepted");
+    } catch (const std::invalid_argument&) {
+        check(integer(runtime.evaluate(prototype).at("priority")) == 7, "invalid edits must be atomic");
+    }
+}
+
 int main() try {
+    check_template_factories();
     check_parallel_reads();
     check_agent_collections();
     check_managed_execution();

@@ -17,16 +17,23 @@ const char* type_name(Type type) {
     return "";
 }
 
+std::string port_type(const Port& port) {
+    if (port.block_type.empty()) {
+        return type_name(port.type);
+    }
+    return "block<" + port.block_type + ">";
+}
+
 void describe_block(std::ostream& stream, const Block& block, const std::string& instance,
                     const std::string& indent) {
     stream << indent << instance << " [" << block.name << ", "
            << (block.contract.evaluation == Evaluation::clocked ? "clocked" : "functional")
            << "]\n";
     for (const auto& port : block.contract.inputs) {
-        stream << indent << "  input " << port.name << " (" << type_name(port.type) << ")\n";
+        stream << indent << "  input " << port.name << " (" << port_type(port) << ")\n";
     }
     for (const auto& port : block.contract.outputs) {
-        stream << indent << "  output " << port.name << " (" << type_name(port.type) << ")\n";
+        stream << indent << "  output " << port.name << " (" << port_type(port) << ")\n";
     }
     if (!block.graph) {
         return;
@@ -94,7 +101,7 @@ struct Diagram {
         for (const auto& port : specs) {
             auto node = id();
             stream << "  " << node << "[\"" << direction << ' ' << label(port.name)
-                   << " (" << type_name(port.type) << ")\"]\n";
+                   << " (" << label(port_type(port)) << ")\"]\n";
             endpoints.emplace(port.name, node);
         }
         return endpoints;

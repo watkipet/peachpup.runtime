@@ -46,6 +46,9 @@ void validate_ports(const std::vector<Port>& ports) {
         if (port.name.empty() || !names.insert(port.name).second) {
             throw std::invalid_argument("empty or duplicate port name: " + port.name);
         }
+        if (port.type != Type::block && !port.block_type.empty()) {
+            throw std::invalid_argument("nominal type requires a block port: " + port.name);
+        }
         switch (port.type) {
         case Type::boolean:
         case Type::integer:
@@ -118,7 +121,10 @@ void validate_graph(const Contract& contract, const Graph& graph) {
         const auto* downstream = lookup_child(to.child);
         const auto& sources = upstream ? child_ports.at(upstream).second : root_inputs;
         const auto& targets = downstream ? child_ports.at(downstream).first : root_outputs;
-        if (port_at(sources, from.port).type != port_at(targets, to.port).type) {
+        const auto& source = port_at(sources, from.port);
+        const auto& target = port_at(targets, to.port);
+        if (source.type != target.type ||
+            (!target.block_type.empty() && source.block_type != target.block_type)) {
             throw std::invalid_argument("port type mismatch at " + to.child + ":" + to.port);
         }
         if (!required.erase({to.child, to.port})) {
@@ -139,14 +145,14 @@ void validate_graph(const Contract& contract, const Graph& graph) {
     }
 }
 
-bool matches(const Value& value, Type type) {
-    switch (type) {
+bool matches(const Value& value, const Port& port) {
+    switch (port.type) {
     case Type::boolean: return std::holds_alternative<bool>(value);
     case Type::integer: return std::holds_alternative<std::int64_t>(value);
     case Type::text: return std::holds_alternative<std::string>(value);
     case Type::block:
         if (auto block = std::get_if<BlockPtr>(&value)) {
-            return static_cast<bool>(*block);
+            return *block && (port.block_type.empty() || (*block)->type_id == port.block_type);
         }
         return false;
     case Type::graph_description:
@@ -163,7 +169,7 @@ Signal checked_signal(const Signals& signals, const Port& port, const std::strin
     if (it == signals.end()) {
         return Failure{block, "missing value at port " + port.name, {}};
     }
-    if (const auto* value = std::get_if<Value>(&it->second); value && !matches(*value, port.type)) {
+    if (const auto* value = std::get_if<Value>(&it->second); value && !matches(*value, port)) {
         return Failure{block, "wrong value type at port " + port.name, {}};
     }
     return it->second;
@@ -180,10 +186,10 @@ Signals failed_outputs(const Block& block, const Failure& failure) {
 
 Block::Block(std::string name, Contract contract, std::shared_ptr<const Graph> graph,
              Kernel kernel, bool handles_invalid, std::optional<NativeBinding> binding,
-             std::shared_ptr<const std::vector<Element>> stored)
+             std::shared_ptr<const std::vector<Element>> stored, std::string type)
     : name(std::move(name)), contract(std::move(contract)), graph(std::move(graph)),
       kernel(std::move(kernel)), handles_invalid(handles_invalid), native_binding(std::move(binding)),
-      stored_(std::move(stored)) {
+      type_id(std::move(type)), stored_(std::move(stored)) {
     if (this->name.empty()) {
         throw std::invalid_argument("a block requires a name");
     }
@@ -198,6 +204,15 @@ Block::Block(std::string name, Contract contract, std::shared_ptr<const Graph> g
     }
     validate_ports(this->contract.inputs);
     validate_ports(this->contract.outputs);
+}
+
+BlockPtr Block::constant(std::string name, Port output, Signal signal) {
+    if (const auto* value = std::get_if<Value>(&signal); value && !matches(*value, output)) {
+        throw std::invalid_argument("wrong constant value type at " + output.name);
+    }
+    auto stored = std::make_shared<const std::vector<Element>>(
+        std::vector<Element>{{output.name, std::move(signal)}});
+    return BlockPtr(new Block(std::move(name), {{}, {std::move(output)}}, {}, {}, false, {}, std::move(stored)));
 }
 
 BlockPtr Block::primitive(std::string name, Contract contract, Kernel kernel, bool handles_invalid) {
@@ -225,8 +240,8 @@ BlockPtr Block::map(std::string name, BlockPtr item, const std::vector<std::stri
     Contract contract;
     Graph graph;
     for (const auto& instance : instances) {
-        contract.inputs.push_back({instance, input.type});
-        contract.outputs.push_back({instance, output.type});
+        contract.inputs.push_back({instance, input.type, input.block_type});
+        contract.outputs.push_back({instance, output.type, output.block_type});
         graph.children.push_back({instance, item});
         graph.connections.push_back({{"", instance}, {instance, input.name}});
         graph.connections.push_back({{instance, output.name}, {"", instance}});
@@ -238,7 +253,41 @@ BlockPtr Block::with_kernel(Kernel replacement, bool handles_invalid) const {
     if (!graph || !replacement || !is_functional()) {
         throw std::invalid_argument("native substitution requires a fully functional graph and a kernel");
     }
-    return BlockPtr(new Block(name, contract, graph, std::move(replacement), handles_invalid));
+    return BlockPtr(new Block(name, contract, graph, std::move(replacement), handles_invalid, {}, {}, type_id));
+}
+
+BlockPtr Block::with_type(std::string type) const {
+    return BlockPtr(new Block(name, contract, graph, kernel, handles_invalid, native_binding, stored_,
+                              std::move(type)));
+}
+
+BlockPtr Block::without_kernel() const {
+    if (!graph) {
+        throw std::invalid_argument("only a composite has a logical fallback");
+    }
+    return BlockPtr(new Block(name, contract, graph, {}, false, {}, stored_, type_id));
+}
+
+BlockPtr Block::with_child(std::string_view instance, BlockPtr replacement) const {
+    return with_children({{std::string(instance), std::move(replacement)}});
+}
+
+BlockPtr Block::with_children(std::vector<Child> replacements) const {
+    if (!graph || stored_ || kernel) {
+        throw std::invalid_argument("child replacement requires an ordinary composite and a block");
+    }
+    Graph edited = *graph;
+    std::set<std::string_view> changed;
+    for (auto& [instance, replacement] : replacements) {
+        const auto child = std::ranges::find(edited.children, instance, &Child::name);
+        if (!replacement || !changed.insert(instance).second || child == edited.children.end() ||
+            child->block->contract != replacement->contract || child->block->type_id != replacement->type_id) {
+            throw std::invalid_argument("incompatible or duplicate replacement for child " + instance);
+        }
+        child->block = std::move(replacement);
+    }
+    return BlockPtr(new Block(name, contract, std::make_shared<const Graph>(std::move(edited)),
+                              kernel, handles_invalid, native_binding, {}, type_id));
 }
 
 bool Block::is_functional() const {
@@ -252,7 +301,7 @@ BlockPtr Block::with_binding(NativeBinding binding) const {
     if (!kernel || binding.key.empty() || binding.version == 0) {
         throw std::invalid_argument("a native binding requires a kernel, key and nonzero version");
     }
-    return BlockPtr(new Block(name, contract, graph, kernel, handles_invalid, std::move(binding)));
+    return BlockPtr(new Block(name, contract, graph, kernel, handles_invalid, std::move(binding), {}, type_id));
 }
 
 const Block& inspect(const Block& block, const std::vector<std::string>& path) {
@@ -372,6 +421,9 @@ struct Runner::EvaluationFrame {
     }
 
     Source compute(const Path& path, const Block& block, const Port& port) {
+        if (!block.graph && block.stored_values()) {
+            return block.stored_values()->front().signal;
+        }
         if (!block.kernel) {
             return source(path, *lookup(block).sources.at({"", port.name}));
         }

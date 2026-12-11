@@ -83,6 +83,10 @@ auto outputs = EmbeddedRuntime{}.evaluate(example, {{"source", Value{std::string
 auto view = mermaid(inspect(*example, {"copy"}));
 ```
 
+### Block modification and factories
+
+A template is an ordinary block. A factory is a composite that supplies a template and typed replacements to a modifier. It can carry its own template or receive one through a nominally typed block port. The modifier returns a new block of the same type, sharing unchanged definitions. [Block modification and factories](block-factories.md)
+
 ### Execution and virtual time
 
 The runtime plans the dependencies of requested outputs and evaluates each reached kernel instance once per read. A runtime-managed worker pool grows on demand, with an automatic limit of eight workers or the platform’s reported hardware concurrency if lower. Small plans run on the caller. Parallel workers claim chunks of currently ready kernels and run each chunk sequentially. Chunk size follows the amount of ready work. Outputs and failures follow dependencies and declared port order. Applications should express ordering constraints for external effects in the graph. Native kernels use their supplied execution context for nested evaluations, including across C++ module boundaries. A nested evaluation already on a pool worker runs there sequentially, so it can finish without waiting for more workers.

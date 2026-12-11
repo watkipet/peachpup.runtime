@@ -10,7 +10,8 @@ namespace {
 
 std::vector<DefinitionId> construction_order(const GraphDescription& description) {
     const auto size = description.definitions.size();
-    if (description.version != GraphDescription::current_version || description.root >= size) {
+    if ((description.version != 1 && description.version != GraphDescription::current_version) ||
+        description.root >= size) {
         throw std::invalid_argument("unsupported graph schema version or invalid root definition");
     }
 
@@ -21,17 +22,27 @@ std::vector<DefinitionId> construction_order(const GraphDescription& description
     for (DefinitionId id = 0; id < size; ++id) {
         const auto& definition = description.definitions[id];
         if ((!definition.native &&
-             (!definition.layout || definition.binding || definition.handles_invalid)) ||
-            (definition.binding && (definition.binding->key.empty() || definition.binding->version == 0))) {
+             ((!definition.layout && !definition.literal) || definition.binding || definition.handles_invalid)) ||
+            (definition.binding && (definition.binding->key.empty() || definition.binding->version == 0)) ||
+            (definition.literal && (definition.native || definition.layout)) ||
+            (definition.values && (!definition.layout || definition.native))) {
             throw std::invalid_argument("invalid implementation metadata for " + definition.name);
         }
+        auto dependency = [&](DefinitionId child) {
+            if (child >= size) {
+                throw std::invalid_argument("unknown child definition in " + definition.name);
+            }
+            parents[child].push_back(id);
+            ++pending[id];
+        };
         if (definition.layout) {
             for (const auto& child : definition.layout->children) {
-                if (child.definition >= size) {
-                    throw std::invalid_argument("unknown child definition in " + definition.name);
-                }
-                parents[child.definition].push_back(id);
-                ++pending[id];
+                dependency(child.definition);
+            }
+        }
+        if (definition.literal) {
+            if (const auto* block = std::get_if<DefinitionId>(&*definition.literal)) {
+                dependency(*block);
             }
         }
         if (pending[id] == 0) {
@@ -53,9 +64,17 @@ std::vector<DefinitionId> construction_order(const GraphDescription& description
     reachable[description.root] = true;
     for (auto it = order.rbegin(); it != order.rend(); ++it) {
         const auto& definition = description.definitions[*it];
-        if (reachable[*it] && definition.layout) {
+        if (!reachable[*it]) {
+            continue;
+        }
+        if (definition.layout) {
             for (const auto& child : definition.layout->children) {
                 reachable[child.definition] = true;
+            }
+        }
+        if (definition.literal) {
+            if (const auto* block = std::get_if<DefinitionId>(&*definition.literal)) {
+                reachable[*block] = true;
             }
         }
     }
@@ -65,6 +84,33 @@ std::vector<DefinitionId> construction_order(const GraphDescription& description
     return order;
 }
 
+BlockPtr restore_literal(const BlockDescription& definition, const std::vector<BlockPtr>& built) {
+    if (definition.contract.outputs.size() != 1 || !definition.contract.inputs.empty() ||
+        definition.contract.evaluation != Evaluation::functional) {
+        throw std::invalid_argument("invalid constant block contract");
+    }
+    const auto signal = std::visit([&]<class T>(const T& value) -> Signal {
+        if constexpr (std::same_as<T, DefinitionId>) return Value{built.at(value)};
+        else if constexpr (std::same_as<T, Failure>) return value;
+        else return Value{value};
+    }, *definition.literal);
+    return Block::constant(definition.name, definition.contract.outputs.front(), signal);
+}
+
+BlockPtr restore_modifier(const BlockDescription& definition) {
+    const auto& contract = definition.contract;
+    if (definition.binding->version != 1 || definition.layout || definition.handles_invalid ||
+        contract.inputs.empty()) {
+        throw std::invalid_argument("invalid built-in modifier binding");
+    }
+    auto block = Block::modify(contract.inputs.front().block_type,
+        {contract.inputs.begin() + 1, contract.inputs.end()}, definition.binding->configuration);
+    if (block->contract != contract) {
+        throw std::invalid_argument("invalid built-in modifier contract");
+    }
+    return block;
+}
+
 BlockPtr build(const GraphDescription& description, const std::vector<DefinitionId>& order,
                const KernelResolver* resolve) {
     std::vector<BlockPtr> built(description.definitions.size());
@@ -72,7 +118,9 @@ BlockPtr build(const GraphDescription& description, const std::vector<Definition
         const auto& definition = description.definitions[id];
         Kernel kernel;
         if (definition.native) {
-            if (!resolve) {
+            if (definition.binding && definition.binding->key == "peachpup.modify") {
+                kernel = restore_modifier(definition)->kernel;
+            } else if (!resolve) {
                 kernel = [](const Signals&) -> Signals {
                     throw std::logic_error("inspection-only native implementation");
                 };
@@ -88,13 +136,22 @@ BlockPtr build(const GraphDescription& description, const std::vector<Definition
         }
 
         BlockPtr block;
-        if (definition.layout) {
+        if (definition.literal) {
+            block = restore_literal(definition, built);
+        } else if (definition.layout) {
             Graph graph;
             graph.connections = definition.layout->connections;
             for (const auto& child : definition.layout->children) {
                 graph.children.push_back({child.name, built[child.definition]});
             }
-            block = Block::composite(definition.name, definition.contract, std::move(graph));
+            if (definition.values) {
+                block = Block::values_from_children(definition.name, std::move(graph.children));
+                if (block->contract != definition.contract || block->graph->connections != graph.connections) {
+                    throw std::invalid_argument("invalid stored values layout");
+                }
+            } else {
+                block = Block::composite(definition.name, definition.contract, std::move(graph));
+            }
             if (kernel) {
                 block = block->with_kernel(std::move(kernel), definition.handles_invalid);
             }
@@ -104,6 +161,9 @@ BlockPtr build(const GraphDescription& description, const std::vector<Definition
         }
         if (definition.binding) {
             block = block->with_binding(*definition.binding);
+        }
+        if (!definition.type_id.empty()) {
+            block = block->with_type(definition.type_id);
         }
         built[id] = std::move(block);
     }
@@ -116,21 +176,41 @@ GraphDescriptionPtr describe_graph(const Block& root) {
     auto description = std::make_shared<GraphDescription>();
     std::vector<const Block*> blocks{&root};
     std::map<const Block*, DefinitionId> ids{{&root, 0}};
+    auto intern = [&](const Block* block) {
+        const auto [entry, inserted] = ids.emplace(block, blocks.size());
+        if (inserted) {
+            blocks.push_back(block);
+        }
+        return entry->second;
+    };
     for (std::size_t i = 0; i < blocks.size(); ++i) {
         const auto& block = *blocks[i];
         BlockDescription definition{block.name, block.contract, {}, static_cast<bool>(block.kernel),
-                                    block.handles_invalid, block.native_binding};
+                                    block.handles_invalid, block.native_binding, {}, false, block.type_id};
         if (block.graph) {
             GraphLayout layout;
             layout.connections = block.graph->connections;
+            definition.values = block.stored_values() && std::ranges::none_of(block.contract.outputs,
+                [](const Port& port) { return port.type == Type::graph_description; });
             for (const auto& child : block.graph->children) {
-                const auto [entry, inserted] = ids.emplace(child.block.get(), blocks.size());
-                if (inserted) {
-                    blocks.push_back(child.block.get());
-                }
-                layout.children.push_back({child.name, entry->second});
+                layout.children.push_back({child.name, intern(child.block.get())});
             }
             definition.layout = std::move(layout);
+        } else if (const auto* stored = block.stored_values()) {
+            const auto& signal = stored->front().signal;
+            if (const auto* failure = std::get_if<Failure>(&signal)) {
+                definition.literal = *failure;
+            } else {
+                std::visit([&]<class T>(const T& value) {
+                    if constexpr (std::same_as<T, BlockPtr>) {
+                        definition.literal = intern(value.get());
+                    } else if constexpr (std::same_as<T, GraphDescriptionPtr>) {
+                        definition.native = true;
+                    } else {
+                        definition.literal = value;
+                    }
+                }, std::get<Value>(signal));
+            }
         }
         description->definitions.push_back(std::move(definition));
     }

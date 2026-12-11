@@ -34,6 +34,12 @@ void write_ports(std::ostream& out, std::string_view label, const std::vector<Po
     out << label << ' ' << ports.size() << '\n';
     for (const auto& port : ports) {
         write_string(out, port.name);
+        if (!port.block_type.empty()) {
+            out << " typed-block ";
+            write_string(out, port.block_type);
+            out << '\n';
+            continue;
+        }
         for (const auto& [type, name] : types) {
             if (type == port.type) {
                 out << ' ' << name << '\n';
@@ -43,18 +49,48 @@ void write_ports(std::ostream& out, std::string_view label, const std::vector<Po
     }
 }
 
+void write_failure(std::ostream& out, const Failure& failure, unsigned depth = 0) {
+    if (depth > 128) throw std::invalid_argument("graph failure nesting exceeds 128 levels");
+    write_string(out, failure.block);
+    out << ' ';
+    write_string(out, failure.message);
+    out << ' ' << failure.causes.size() << ' ';
+    for (const auto& cause : failure.causes) {
+        write_failure(out, cause, depth + 1);
+    }
+}
+
 std::string encode(const GraphDescription& description) {
     (void)inspect_graph(description);
     std::ostringstream out;
     out.imbue(std::locale::classic());
-    out << "PEACHPUP-GRAPH 1 " << description.version << ' ' << description.root
+    out << "PEACHPUP-GRAPH 2 " << description.version << ' ' << description.root
         << ' ' << description.definitions.size() << '\n';
     for (const auto& definition : description.definitions) {
         out << "block ";
         write_string(out, definition.name);
         out << ' ' << (definition.contract.evaluation == Evaluation::clocked ? "clocked" : "functional")
             << ' ' << definition.native << ' ' << definition.handles_invalid << ' '
-            << definition.binding.has_value() << ' ' << definition.layout.has_value() << '\n';
+            << definition.binding.has_value() << ' ' << definition.layout.has_value() << ' '
+            << definition.literal.has_value() << ' ' << definition.values << ' ';
+        write_string(out, definition.type_id);
+        out << '\n';
+        if (definition.literal) {
+            out << "constant ";
+            std::visit([&]<class T>(const T& value) {
+                if constexpr (std::same_as<T, bool>) out << "boolean " << value;
+                else if constexpr (std::same_as<T, std::int64_t>) out << "integer " << value;
+                else if constexpr (std::same_as<T, DefinitionId>) out << "block " << value;
+                else if constexpr (std::same_as<T, std::string>) {
+                    out << "text ";
+                    write_string(out, value);
+                } else {
+                    out << "failure ";
+                    write_failure(out, value);
+                }
+            }, *definition.literal);
+            out << '\n';
+        }
         write_ports(out, "inputs", definition.contract.inputs);
         write_ports(out, "outputs", definition.contract.outputs);
         if (definition.binding) {
@@ -198,8 +234,7 @@ private:
     }
 };
 
-Type read_type(Reader& in) {
-    auto token = in.word();
+Type read_type(std::string_view token) {
     for (const auto& [type, name] : types) {
         if (name == token) {
             return type;
@@ -208,12 +243,20 @@ Type read_type(Reader& in) {
     throw std::invalid_argument("unknown graph port type");
 }
 
-std::vector<Port> read_ports(Reader& in, std::string_view label) {
+std::vector<Port> read_ports(Reader& in, std::string_view label, bool extended) {
     in.expect(label);
     std::vector<Port> ports;
     const auto count = in.count();
     for (std::size_t i = 0; i < count; ++i) {
-        ports.push_back({in.string(), read_type(in)});
+        auto name = in.string();
+        const auto token = in.word();
+        if (extended && token == "typed-block") {
+            auto type = in.string();
+            if (type.empty()) throw std::invalid_argument("empty nominal block type");
+            ports.push_back({std::move(name), Type::block, std::move(type)});
+        } else {
+            ports.push_back({std::move(name), read_type(token)});
+        }
     }
     return ports;
 }
@@ -233,10 +276,21 @@ GraphLayout read_layout(Reader& in) {
     return layout;
 }
 
+Failure read_failure(Reader& in, unsigned depth = 0) {
+    if (depth > 128) throw std::invalid_argument("graph failure nesting exceeds 128 levels");
+    Failure failure{in.string(), in.string(), {}};
+    const auto count = in.count();
+    for (std::size_t i = 0; i < count; ++i) {
+        failure.causes.push_back(read_failure(in, depth + 1));
+    }
+    return failure;
+}
+
 GraphDescriptionPtr decode(std::string_view document) {
     Reader in(document);
     in.expect("PEACHPUP-GRAPH");
-    in.expect("1");
+    const auto format = in.number<unsigned>();
+    if (format != 1 && format != 2) throw std::invalid_argument("unsupported graph text version");
     auto description = std::make_shared<GraphDescription>();
     description->version = in.number<std::uint32_t>();
     description->root = in.number<DefinitionId>();
@@ -255,8 +309,23 @@ GraphDescriptionPtr decode(std::string_view document) {
         block.handles_invalid = in.flag();
         const bool binding = in.flag();
         const bool layout = in.flag();
-        block.contract.inputs = read_ports(in, "inputs");
-        block.contract.outputs = read_ports(in, "outputs");
+        if (format == 2) {
+            const bool literal = in.flag();
+            block.values = in.flag();
+            block.type_id = in.string();
+            if (literal) {
+                in.expect("constant");
+                const auto type = in.word();
+                if (type == "boolean") block.literal = in.flag();
+                else if (type == "integer") block.literal = in.number<std::int64_t>();
+                else if (type == "block") block.literal = in.number<DefinitionId>();
+                else if (type == "text") block.literal = in.string();
+                else if (type == "failure") block.literal = read_failure(in);
+                else throw std::invalid_argument("unknown graph constant type");
+            }
+        }
+        block.contract.inputs = read_ports(in, "inputs", format == 2);
+        block.contract.outputs = read_ports(in, "outputs", format == 2);
         if (binding) {
             in.expect("binding");
             block.binding = NativeBinding{in.string(), in.number<std::uint32_t>(), in.string()};
@@ -273,7 +342,7 @@ GraphDescriptionPtr decode(std::string_view document) {
 
 } // namespace
 
-extern "C" PEACHPUP_EXPORT void peachpup_codec_cpp_v3(GraphCodec* codec) {
+extern "C" PEACHPUP_EXPORT void peachpup_codec_cpp_v4(GraphCodec* codec) {
     auto encoder = Block::primitive("Encode PeachPup graph text",
         {{{"description", Type::graph_description}}, {{"document", Type::text}}},
         [](const Signals& inputs) {

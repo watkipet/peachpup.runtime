@@ -91,6 +91,7 @@ struct Element {
 struct Port {
     std::string name;
     Type type;
+    std::string block_type{};
     bool operator==(const Port&) const = default;
 };
 
@@ -136,13 +137,23 @@ public:
     static BlockPtr primitive(std::string name, Contract contract, Kernel kernel,
                               bool handles_invalid = false);
     static BlockPtr composite(std::string name, Contract contract, Graph graph);
+    static BlockPtr constant(std::string name, Port output, Signal signal);
     // Wire one instance of a functional, single-input, single-output block per name.
     // Both boundary ports for an instance use its name. The batch must be nonempty.
     static BlockPtr map(std::string name, BlockPtr item, const std::vector<std::string>& instances);
     // Expose each named signal through a child block and a boundary port.
-    static BlockPtr values(std::string name, std::vector<Element> elements);
+    static BlockPtr values(std::string name, std::vector<Element> elements, std::string type_id = {});
+    static BlockPtr values_from_children(std::string name, std::vector<Child> children,
+                                         std::string type_id = {});
+    // A modifier takes a nominally typed "template" and one input per selected field.
+    static BlockPtr modify(std::string type_id, std::vector<Port> fields, std::string member = {});
+    static BlockPtr factory(std::string name, BlockPtr prototype, std::vector<Port> fields,
+                            std::string member = {});
+    static BlockPtr factory(std::string name, std::string type_id, std::vector<Port> fields,
+                            std::string member = {});
     // Create a work block per item and emit their enclosing collection block on "graph".
     static BlockPtr agent(std::string name, std::string collection_name, BlockFactory factory);
+    static BlockPtr agent(std::string name, std::string collection_name, BlockPtr factory);
     // Contain named work blocks in an executable composite with an ordered "results" output.
     static BlockPtr collection(std::string name, std::vector<Child> children);
     // Read an executable collection on "graph" and emit its ordered "results".
@@ -151,6 +162,11 @@ public:
     // Select a native kernel for a functional graph while retaining its drill-down.
     [[nodiscard]] BlockPtr with_kernel(Kernel kernel, bool handles_invalid = false) const;
     [[nodiscard]] BlockPtr with_binding(NativeBinding binding) const;
+    [[nodiscard]] BlockPtr with_type(std::string type) const;
+    [[nodiscard]] BlockPtr with_values(const Signals& changes) const;
+    [[nodiscard]] BlockPtr with_child(std::string_view instance, BlockPtr replacement) const;
+    [[nodiscard]] BlockPtr with_children(std::vector<Child> replacements) const;
+    [[nodiscard]] BlockPtr without_kernel() const;
     [[nodiscard]] bool is_functional() const;
     // Borrow immutable elements of a block built by values() while retaining the block.
     [[nodiscard]] const std::vector<Element>* stored_values() const noexcept {
@@ -163,10 +179,12 @@ public:
     const Kernel kernel;
     const bool handles_invalid;
     const std::optional<NativeBinding> native_binding;
+    const std::string type_id;
 
 private:
     Block(std::string, Contract, std::shared_ptr<const Graph>, Kernel, bool,
-          std::optional<NativeBinding> = {}, std::shared_ptr<const std::vector<Element>> = {});
+          std::optional<NativeBinding> = {}, std::shared_ptr<const std::vector<Element>> = {},
+          std::string type_id = {});
     const std::shared_ptr<const std::vector<Element>> stored_;
 };
 

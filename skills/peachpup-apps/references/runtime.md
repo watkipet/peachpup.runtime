@@ -4,13 +4,19 @@ This reference follows the runtime-managed scheduling API introduced on the `col
 
 ## CMake and module loading
 
-Use `add_subdirectory` with the selected runtime source checkout and link the host to `PeachPup::Runtime`. The standalone executable and text codec are optional targets. Put C++ project block factories in a CMake `MODULE`, build it with the same PeachPup headers and C++ toolchain as the host, and export `peachpup_native_cpp_v3` with the `CppModuleEntry` signature. The host uses `EmbeddedRuntime::load_native(path)` and calls `create(NativeBinding{key, version, configuration})` on the resulting module.
+Use `add_subdirectory` with the selected runtime source checkout and link the host to `PeachPup::Runtime`. The standalone executable and text codec are optional targets. Put C++ project block factories in a CMake `MODULE`, build it with the same PeachPup headers and C++ toolchain as the host, and export `peachpup_native_cpp_v4` with the `CppModuleEntry` signature. The host uses `EmbeddedRuntime::load_native(path)` and calls `create(NativeBinding{key, version, configuration})` on the resulting module.
 
 For a scalar leaf in C or another language with C interoperability, the v1 C interface supports one scalar input and output. Use the descriptor and synchronous callback contracts in `include/peachpup/extensions.h`. For persisted graphs, load a format module with `EmbeddedRuntime::load_codec(path)`. See `docs/extensions.md` and `docs/persistence.md` in the runtime checkout for details.
 
 ## Ordinary blocks for batch data
 
 At this revision, `Block::values` makes a composite with one named child and typed output per entry. `Block::agent` reads an input block, creates work blocks, and emits their enclosing composite. For assembly from known children, call `Block::collection`. Run a batch through `Block::execute_collection` and use `read_values` to read result ports in declaration order. Use `EmbeddedRuntime::evaluate` at the application boundary and the supplied `ExecutionContext::evaluate` for generated work inside a native kernel. Use `Block::stored_values` to inspect a stored record without evaluating it. Inputs, work, and results all travel on ports of type `block`. The graph text codec requires that type spelling at the collection boundary.
+
+## Modify blocks and compose factories
+
+Create a named template with `Block::values` or label an ordinary block with `with_type`. Use a nominal block port such as `{"template", Type::block, "my-app.String"}` when the input requires a particular block type. `Block::modify` exposes one typed port per selected property. `Block::factory` assembles that modifier and its template connection into an ordinary composite. For a native allocation loop, use `with_values` and `with_child` directly to bind immutable parameters without a separate evaluation per field. Keep borrowed `stored_values` tied to the lifetime of the block.
+
+Save the factory through the graph codec and save an evaluated result separately when needed. A template's immutable constants can travel in the graph file. Native effects still require a resolver for their bindings. See `docs/block-factories.md` in the runtime checkout and Formewright’s SVG-copy factory in `src/publishing.cpp`.
 
 ## Browser drill-down
 
