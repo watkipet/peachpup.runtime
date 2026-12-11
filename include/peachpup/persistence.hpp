@@ -29,11 +29,15 @@ struct BlockDescription {
     bool native = false;
     bool handles_invalid = false;
     std::optional<NativeBinding> binding;
+    // A definition ID is a block-valued constant referencing the same table.
+    std::optional<std::variant<bool, std::int64_t, std::string, DefinitionId, Failure>> literal;
+    bool values = false;
+    std::string type_id;
     bool operator==(const BlockDescription&) const = default;
 };
 
 struct GraphDescription {
-    static constexpr std::uint32_t current_version = 1;
+    static constexpr std::uint32_t current_version = 2;
     std::uint32_t version = current_version;
     DefinitionId root = 0;
     // Definition IDs are indices local to this description.

@@ -3,7 +3,7 @@
 
 using namespace peachpup::runtime;
 
-extern "C" PEACHPUP_EXPORT void peachpup_native_cpp_v3(const NativeBinding* binding, BlockPtr* block) {
+extern "C" PEACHPUP_EXPORT void peachpup_native_cpp_v4(const NativeBinding* binding, BlockPtr* block) {
     if (binding->key != "fixture.factory" || binding->version != 1) {
         return;
     }

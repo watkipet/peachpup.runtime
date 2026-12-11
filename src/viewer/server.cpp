@@ -66,7 +66,11 @@ std::string graph_json(const GraphDescription& graph) {
             json += "{\"name\":";
             quoted(json, port.name);
             json += ",\"type\":";
-            quoted(json, type_name(port.type));
+            if (port.block_type.empty()) {
+                quoted(json, type_name(port.type));
+            } else {
+                quoted(json, "block<" + port.block_type + ">");
+            }
             json += '}';
         });
     };

@@ -68,6 +68,23 @@ void graphs_round_trip(const std::filesystem::path& module) {
     auto feedback = Block::composite("Clock feedback", {{}, unary.outputs},
         {{{"latch", latch}}, {{{"latch", "y"}, {"latch", "x"}}, {{"latch", "y"}, {"", "y"}}}});
     auto codec = EmbeddedRuntime{}.load_codec(module);
+    const EmbeddedRuntime runtime;
+    auto prototype = Block::values("String template",
+        {{"value", Value{std::string("initial")}}, {"flag", Value{true}}}, "example.String");
+    auto factory = Block::factory("Make string block", prototype, {{"value", Type::text}});
+    TempDirectory factory_files;
+    const auto factory_path = factory_files.path / "factory.ppgraph";
+    save_graph(factory_path, describe_graph(*factory), codec);
+    auto restored_factory = restore_graph(*load_graph(factory_path, codec));
+    const auto product = runtime.evaluate(restored_factory, {{"value", Value{std::string("changed")}}});
+    auto realized = std::get<BlockPtr>(std::get<Value>(product.at("block")));
+    const auto realized_path = factory_files.path / "realized.ppgraph";
+    save_graph(realized_path, describe_graph(*realized), codec);
+    auto restored_product = restore_graph(*load_graph(realized_path, codec));
+    check(restored_product->type_id == "example.String" && restored_product->stored_values() &&
+        std::get<std::string>(std::get<Value>(runtime.evaluate(restored_product).at("value"))) == "changed" &&
+        std::get<bool>(std::get<Value>(runtime.evaluate(restored_product).at("flag"))),
+        "the generative factory and its realized values must round-trip independently");
     auto item = Block::primitive("Item", {{}, unary.outputs}, [](const Signals&) {
         return Signals{{"y", Value{std::int64_t{1}}}};
     });
