@@ -90,6 +90,11 @@ std::string graph_json(const GraphDescription& graph) {
         ports(block.contract.inputs);
         json += ",\"outputs\":";
         ports(block.contract.outputs);
+        if (block.literal) {
+            if (const auto* definition = std::get_if<DefinitionId>(&*block.literal)) {
+                json += ",\"blockValue\":" + std::to_string(*definition);
+            }
+        }
         json += ",\"children\":";
         if (block.layout) {
             array(json, block.layout->children, [&](const ChildDescription& child) {

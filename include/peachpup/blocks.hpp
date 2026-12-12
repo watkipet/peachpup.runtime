@@ -154,6 +154,8 @@ public:
     // Create a work block per item and emit their enclosing collection block on "graph".
     static BlockPtr agent(std::string name, std::string collection_name, BlockFactory factory);
     static BlockPtr agent(std::string name, std::string collection_name, BlockPtr factory);
+    // Accept the factory on a block-valued input so the generating graph can wire it explicitly.
+    static BlockPtr agent(std::string name, std::string collection_name);
     // Contain named work blocks in an executable composite with an ordered "results" output.
     static BlockPtr collection(std::string name, std::vector<Child> children);
     // Read an executable collection on "graph" and emit its ordered "results".

@@ -120,6 +120,13 @@ BlockPtr build(const GraphDescription& description, const std::vector<Definition
         if (definition.native) {
             if (definition.binding && definition.binding->key == "peachpup.modify") {
                 kernel = restore_modifier(definition)->kernel;
+            } else if (definition.binding && definition.binding->key == "peachpup.agent") {
+                auto agent = Block::agent(definition.name, definition.binding->configuration);
+                if (definition.binding->version != 1 || definition.layout || definition.handles_invalid ||
+                    agent->contract != definition.contract) {
+                    throw std::invalid_argument("invalid built-in agent binding");
+                }
+                kernel = agent->kernel;
             } else if (!resolve) {
                 kernel = [](const Signals&) -> Signals {
                     throw std::logic_error("inspection-only native implementation");
