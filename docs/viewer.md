@@ -2,6 +2,8 @@
 
 The optional graph viewer serves an interactive, read-only snapshot of a PeachPup graph. The browser draws the graph in JavaScript. It can search the hierarchy, drill into a block, inspect its ports and wiring, and pan, zoom, or fit the diagram. The viewer listens on a local loopback address and serves its assets from the executable.
 
+For a block-valued constant, choose **Open stored block** to follow its reference. Search also finds blocks reached through these references, such as stored factory definitions and templates.
+
 ## Standalone runtime
 
 ```sh

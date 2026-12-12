@@ -32,10 +32,16 @@ function svg(tag, attributes) {
 
 function pathKey(parts) { return JSON.stringify(parts); }
 
+function linkedBlocks(node) {
+  return node.blockValue === undefined ? node.children ?? [] : [{name: "", definition: node.blockValue}];
+}
+
+function linkLabel(name) { return name || "Stored block"; }
+
 function lookup(parts) {
   let node = graph.definitions[graph.root];
   for (const name of parts) {
-    const child = node.children?.find((entry) => entry.name === name);
+    const child = linkedBlocks(node).find((entry) => entry.name === name);
     if (!child) return null;
     node = graph.definitions[child.definition];
   }
@@ -43,7 +49,7 @@ function lookup(parts) {
 }
 
 function go(parts) {
-  const hash = parts.length ? "#/" + parts.map(encodeURIComponent).join("/") : "#/";
+  const hash = "#/" + parts.map((part) => part ? encodeURIComponent(part).replaceAll("~", "%7E") : "~").join("/");
   if (location.hash !== hash) history.pushState(null, "", hash);
   selectPath(parts);
 }
@@ -60,7 +66,7 @@ function selectPath(parts) {
 function readPath() {
   try {
     return location.hash.startsWith("#/") && location.hash.length > 2
-      ? location.hash.slice(2).split("/").map(decodeURIComponent)
+      ? location.hash.slice(2).split("/").map((part) => part === "~" ? "" : decodeURIComponent(part))
       : [];
   } catch {
     return [];
@@ -80,7 +86,8 @@ function treeNode(name, node, parts) {
   const item = element("li");
   const row = element("div", "tree-row");
   const key = pathKey(parts);
-  const hasChildren = node.children?.length > 0;
+  const links = linkedBlocks(node);
+  const hasChildren = links.length > 0;
   if (hasChildren) {
     const open = expanded.has(key);
     const toggle = element("button", "tree-toggle", open ? "▾" : "▸");
@@ -103,8 +110,8 @@ function treeNode(name, node, parts) {
   item.append(row);
   if (hasChildren && expanded.has(key)) {
     const list = element("ul", "tree-list");
-    for (const child of node.children) {
-      list.append(treeNode(child.name, graph.definitions[child.definition], [...parts, child.name]));
+    for (const child of links) {
+      list.append(treeNode(linkLabel(child.name), graph.definitions[child.definition], [...parts, child.name]));
     }
     item.append(list);
   }
@@ -123,13 +130,13 @@ function renderTree() {
     while (remaining.length && visited < 6000 && list.children.length < 150) {
       const {name, node, parts} = remaining.pop();
       visited++;
-      const label = parts.length ? parts.join(" / ") : name;
+      const label = parts.length ? parts.map(linkLabel).join(" / ") : name;
       if ((label + " " + node.name).toLocaleLowerCase().includes(query)) {
         const item = element("li", "tree-row");
         item.append(treeButton(label, node, parts));
         list.append(item);
       }
-      for (const child of [...(node.children ?? [])].reverse()) {
+      for (const child of [...linkedBlocks(node)].reverse()) {
         remaining.push({name: child.name, node: graph.definitions[child.definition], parts: [...parts, child.name]});
       }
     }
@@ -142,7 +149,7 @@ function renderTree() {
 function renderBreadcrumbs(node) {
   const nav = byId("breadcrumbs");
   nav.replaceChildren();
-  const labels = [lookup([]).name, ...path];
+  const labels = [lookup([]).name, ...path.map(linkLabel)];
   labels.forEach((name, index) => {
     if (index) nav.append(element("span", "crumb-separator", "/"));
     if (index === labels.length - 1) {
@@ -181,7 +188,7 @@ function portsSection(title, ports) {
 function renderDetails(node) {
   const picked = node.children?.find((child) => child.name === selected);
   const block = picked ? graph.definitions[picked.definition] : node;
-  const label = picked ? picked.name : path.at(-1);
+  const label = picked?.name ?? (path.length ? linkLabel(path.at(-1)) : undefined);
   const context = element("p", "context", label && label !== block.name ? label : "Block details");
   details.replaceChildren(context, element("h2", "", block.name),
     element("p", "evaluation", block.evaluation === "clocked" ? "Clocked" : "Functional"));
@@ -189,6 +196,12 @@ function renderDetails(node) {
     const open = element("button", "open", "Open block");
     open.type = "button";
     open.addEventListener("click", () => go([...path, picked.name]));
+    details.append(open);
+  }
+  if (block.blockValue !== undefined) {
+    const open = element("button", "open", "Open stored block");
+    open.type = "button";
+    open.addEventListener("click", () => go(picked ? [...path, picked.name, ""] : [...path, ""]));
     details.append(open);
   }
   details.append(portsSection("Inputs", block.inputs), portsSection("Outputs", block.outputs));

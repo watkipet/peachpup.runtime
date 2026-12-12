@@ -66,6 +66,34 @@ BlockPtr create_work_item(const Element& entry, const BlockFactory& factory) {
     }
 }
 
+void validate_agent_factory(const BlockPtr& factory) {
+    if (!factory || !factory->graph || !factory->is_functional() || factory->contract.inputs.size() != 1 ||
+        factory->contract.outputs.size() != 1 || factory->contract.outputs.front().type != Type::block) {
+        throw std::invalid_argument("an agent needs a functional factory with one input and one block output");
+    }
+}
+
+Signals generate_work(const Signals& signals, const ExecutionContext& execution,
+                      const std::string& collection_name, const BlockPtr& factory) {
+    const auto& input = factory->contract.inputs.front().name;
+    const auto& output = factory->contract.outputs.front().name;
+    BlockFactory create = [&](const Value& item) {
+        auto results = execution.evaluate(factory, {{input, item}});
+        auto& signal = results.at(output);
+        if (const auto* failure = std::get_if<Failure>(&signal)) {
+            return failed_item(*failure);
+        }
+        return std::get<BlockPtr>(std::get<Value>(signal));
+    };
+    const auto items = read_values(std::get<BlockPtr>(value_at(signals, "items")));
+    std::vector<Child> children;
+    children.reserve(items.size());
+    for (const auto& entry : items) {
+        children.push_back({entry.name, create_work_item(entry, create)});
+    }
+    return {{"graph", Value{Block::collection(collection_name, std::move(children))}}};
+}
+
 } // namespace
 
 BlockPtr Block::values(std::string name, std::vector<Element> elements, std::string type) {
@@ -207,31 +235,23 @@ BlockPtr Block::agent(std::string name, std::string collection_name, BlockFactor
 }
 
 BlockPtr Block::agent(std::string name, std::string collection_name, BlockPtr factory) {
-    if (!factory || !factory->graph || !factory->is_functional() || factory->contract.inputs.size() != 1 ||
-        factory->contract.outputs.size() != 1 || factory->contract.outputs.front().type != Type::block) {
-        throw std::invalid_argument("an agent needs a functional factory with one input and one block output");
-    }
+    validate_agent_factory(factory);
     return primitive(std::move(name), {{{"items", Type::block}}, {{"graph", Type::block}}},
         [collection_name = std::move(collection_name), factory = std::move(factory)](
             const Signals& signals, const ExecutionContext& execution) {
-            const auto& input = factory->contract.inputs.front().name;
-            const auto& output = factory->contract.outputs.front().name;
-            BlockFactory create = [&](const Value& item) {
-                auto results = execution.evaluate(factory, {{input, item}});
-                auto& signal = results.at(output);
-                if (const auto* failure = std::get_if<Failure>(&signal)) {
-                    return failed_item(*failure);
-                }
-                return std::get<BlockPtr>(std::get<Value>(signal));
-            };
-            const auto items = read_values(std::get<BlockPtr>(value_at(signals, "items")));
-            std::vector<Child> children;
-            children.reserve(items.size());
-            for (const auto& entry : items) {
-                children.push_back({entry.name, create_work_item(entry, create)});
-            }
-            return Signals{{"graph", Value{collection(collection_name, std::move(children))}}};
+            return generate_work(signals, execution, collection_name, factory);
         });
+}
+
+BlockPtr Block::agent(std::string name, std::string collection_name) {
+    const NativeBinding binding{"peachpup.agent", 1, collection_name};
+    return primitive(std::move(name),
+        {{{"items", Type::block}, {"factory", Type::block}}, {{"graph", Type::block}}},
+        [collection_name = std::move(collection_name)](const Signals& signals, const ExecutionContext& execution) {
+            const auto& factory = std::get<BlockPtr>(value_at(signals, "factory"));
+            validate_agent_factory(factory);
+            return generate_work(signals, execution, collection_name, factory);
+        })->with_binding(binding);
 }
 
 BlockPtr Block::execute_collection(std::string name) {

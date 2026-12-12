@@ -20,7 +20,9 @@ Save the factory through the graph codec and save an evaluated result separately
 
 ## Browser drill-down
 
-An application can link `PeachPup::Viewer` with `PEACHPUP_BUILD_VIEWER` and start a `peachpup::viewer::GraphViewer` for an instantiated graph. Keep the viewer alive while the browser should be able to inspect the graph. Bindings and kernel implementation details stay out of the viewer’s logical graph snapshot. [Viewer API](https://github.com/watkipet/peachpup.runtime/blob/graph-web-viewer/docs/viewer.md)
+Use `Block::agent(name, collection_name)` and wire the factory through its `factory` input when the generating graph needs to be serialized and inspected. A block-valued constant can supply a composite factory, including its template and modifier.
+
+An application can link `PeachPup::Viewer` with `PEACHPUP_BUILD_VIEWER` and start a `peachpup::viewer::GraphViewer` for an instantiated graph. Keep the viewer alive while the browser should be able to inspect the graph. The viewer follows block-valued constants, so a stored factory and its template are searchable. Bindings and kernel implementation details stay out of the viewer’s logical graph snapshot. [Viewer API](../../../docs/viewer.md)
 
 ## Working examples
 
