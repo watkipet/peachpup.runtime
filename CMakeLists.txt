@@ -1,6 +1,7 @@
 cmake_minimum_required(VERSION 3.23)
 project(PeachPupRuntime VERSION 0.1.0 LANGUAGES CXX)
 include(CTest)
+include(cmake/NativeSources.cmake)
 find_package(Threads REQUIRED)
 
 option(PEACHPUP_BUILD_TEXT_CODEC "Build the optional PeachPup graph text codec" ${PROJECT_IS_TOP_LEVEL})
@@ -10,6 +11,7 @@ option(PEACHPUP_BUILD_VIEWER "Build the optional browser graph viewer" ${PROJECT
 add_library(peachpup_runtime STATIC
   src/core/runtime.cpp
   src/core/extensions.cpp
+  src/core/toolchain.cpp
   src/core/scheduler.cpp
   src/graph/blocks.cpp
   src/graph/collections.cpp
@@ -21,9 +23,9 @@ add_library(peachpup_runtime STATIC
   src/persistence/checkpoint.cpp
   src/simulation/simulator.cpp)
 if(WIN32)
-  target_sources(peachpup_runtime PRIVATE src/platform/library_windows.cpp)
+  target_sources(peachpup_runtime PRIVATE src/platform/library_windows.cpp src/platform/process_windows.cpp)
 else()
-  target_sources(peachpup_runtime PRIVATE src/platform/library_posix.cpp)
+  target_sources(peachpup_runtime PRIVATE src/platform/library_posix.cpp src/platform/process_posix.cpp)
 endif()
 add_library(PeachPup::Runtime ALIAS peachpup_runtime)
 target_include_directories(peachpup_runtime PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
@@ -98,6 +100,14 @@ if(BUILD_TESTING AND PROJECT_IS_TOP_LEVEL)
           "$<TARGET_FILE:peachpup-runtime>" --view-graph
           "${CMAKE_CURRENT_SOURCE_DIR}/tests/embedding/echo.ppgraph" --web-no-open)
       set_tests_properties(runtime.viewer PROPERTIES TIMEOUT 15)
+      find_package(Git QUIET)
+      if(Git_FOUND)
+        add_executable(peachpup_editor_test tests/editor_host.cpp)
+        target_link_libraries(peachpup_editor_test PRIVATE PeachPup::Viewer)
+        add_test(NAME runtime.editor COMMAND "${Python3_EXECUTABLE}"
+          "${CMAKE_CURRENT_SOURCE_DIR}/tests/editor.py" "$<TARGET_FILE:peachpup_editor_test>")
+        set_tests_properties(runtime.editor PROPERTIES TIMEOUT 120)
+      endif()
     endif()
   endif()
   if(TARGET peachpup-runtime AND TARGET peachpup_graph_text)

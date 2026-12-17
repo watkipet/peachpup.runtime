@@ -24,6 +24,8 @@ Use the target application's pinned runtime revision. Check the current PeachPup
 - For a graph restored by the simulated OS, use its bootstrap layer and supply the codec and native bindings it needs.
 - Package project-specific native implementations as dynamically loaded modules. Keep project and codec dependencies outside the shared runtime. Resolve modules by an explicit application-selected path and check the declared ports and binding before use.
 
+For editable native modules, map each bound kernel to its source file, prefer a pinned Git URL and share one loaded module handle across the graph and viewer. Verify a live edit against an existing instance.
+
 Read [current implementation notes](references/runtime.md) for CMake setup, module exports, and the verification fixtures. Build and test through the intended host entry point and inspect the generated graph. For an alternate implementation, compare both outputs and drill-down against the shared logical definition.
 
 ## Maintain this skill

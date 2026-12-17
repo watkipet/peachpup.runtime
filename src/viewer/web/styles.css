@@ -13,7 +13,7 @@
 body { margin: 0; }
 button, input { font: inherit; }
 button { cursor: pointer; }
-button:focus-visible, input:focus-visible { outline: 2px solid #b95246; outline-offset: 2px; }
+button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px solid #b95246; outline-offset: 2px; }
 h1, h2, h3, p { margin: 0; }
 .topbar { height: 62px; display: flex; align-items: center; gap: 16px; padding: 0 22px; border-bottom: 1px solid var(--line); background: var(--panel); }
 .brand { display: flex; align-items: center; gap: 10px; font-size: 19px; font-weight: 750; letter-spacing: -.045em; }
@@ -105,3 +105,17 @@ h2 { font-size: 13px; font-weight: 700; }
   .diagram { height: 56dvh; }
   .details { border-top: 1px solid var(--line); }
 }
+
+.details .open + .open { margin: 6px 0 0; }
+#source-dialog { width: min(840px, calc(100% - 32px)); max-height: 94dvh; border: 1px solid var(--line); border-radius: 12px; padding: 20px; background: var(--panel); color: inherit; }
+#source-dialog::backdrop { background: #3226207a; }
+#source-dialog header, #source-dialog footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+#source-dialog footer { justify-content: flex-end; flex-wrap: wrap; }
+#source-dialog h2 { font-size: 18px; }
+#source-dialog p { margin: 9px 0; font-size: 13px; overflow-wrap: anywhere; }
+#source-path, #source-location { font-family: monospace; }
+#source-code { width: 100%; height: clamp(160px, 47dvh, 530px); resize: vertical; padding: 10px; border: 1px solid var(--line); border-radius: 6px; font: 13px/1.5 monospace; }
+#source-status { max-height: 16dvh; overflow: auto; white-space: pre-wrap; }
+#source-dialog button { border: 1px solid var(--line); border-radius: 7px; padding: 7px 10px; background: #fff; color: inherit; }
+#source-dialog #source-apply { background: var(--accent-soft); color: #80352e; }
+#source-dialog button:disabled { opacity: .55; cursor: default; }

@@ -13,6 +13,11 @@ add_library(fixture_cpp MODULE native.cpp)
 target_link_libraries(fixture_cpp PRIVATE PeachPup::Runtime)
 set_target_properties(fixture_cpp PROPERTIES CXX_VISIBILITY_PRESET hidden)
 
+peachpup_native_sources(fixture_c SOURCES fixture.echo=native.c
+  OPTIONS "PEACHPUP_RUNTIME_SOURCE=${PEACHPUP_RUNTIME_SOURCE}")
+peachpup_native_sources(fixture_cpp SOURCES fixture.maker=native.cpp
+  OPTIONS "PEACHPUP_RUNTIME_SOURCE=${PEACHPUP_RUNTIME_SOURCE}")
+
 add_executable(embedded_consumer main.cpp)
 target_link_libraries(embedded_consumer PRIVATE PeachPup::Runtime)
 add_test(NAME embedded.runtime COMMAND embedded_consumer "$<TARGET_FILE:fixture_c>" "$<TARGET_FILE:fixture_cpp>")

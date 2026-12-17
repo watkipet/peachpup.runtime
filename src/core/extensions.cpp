@@ -3,7 +3,9 @@
 #include <peachpup/extensions.hpp>
 #include "../platform/library.hpp"
 
+#include <atomic>
 #include <exception>
+#include <mutex>
 #include <utility>
 
 namespace peachpup::runtime {
@@ -23,22 +25,27 @@ void call_factory(Call call) {
     }
 }
 
-BlockPtr retain(const BlockPtr& source, const LibraryPtr& library, Definitions& definitions);
+using WrapKernel = std::function<Kernel(const Kernel&)>;
 
-void retain_values(Signal& signal, const LibraryPtr& library, Definitions& definitions) {
+BlockPtr retain(const BlockPtr& source, const LibraryPtr& library, Definitions& definitions,
+                const WrapKernel& wrap = {});
+
+void retain_values(Signal& signal, const LibraryPtr& library, Definitions& definitions,
+                   const WrapKernel& wrap = {}) {
     const auto* value = std::get_if<Value>(&signal);
     if (!value) {
         return;
     }
     if (const auto* block = std::get_if<BlockPtr>(value); block && *block) {
-        auto owned = retain(*block, library, definitions);
+        auto owned = retain(*block, library, definitions, wrap);
         signal = Value{std::move(owned)};
     } else if (const auto* graph = std::get_if<GraphDescriptionPtr>(value); graph && *graph) {
         signal = Value{std::make_shared<const GraphDescription>(**graph)};
     }
 }
 
-BlockPtr retain(const BlockPtr& source, const LibraryPtr& library, Definitions& definitions) {
+BlockPtr retain(const BlockPtr& source, const LibraryPtr& library, Definitions& definitions,
+                const WrapKernel& wrap) {
     if (!source) {
         throw std::invalid_argument("module returned an empty block");
     }
@@ -50,12 +57,12 @@ BlockPtr retain(const BlockPtr& source, const LibraryPtr& library, Definitions& 
         if (source->graph) {
             std::vector<Child> children;
             for (const auto& child : source->graph->children) {
-                children.push_back({child.name, retain(child.block, library, definitions)});
+                children.push_back({child.name, retain(child.block, library, definitions, wrap)});
             }
             block = Block::values_from_children(source->name, std::move(children), source->type_id);
         } else {
             auto signal = stored->front().signal;
-            retain_values(signal, library, definitions);
+            retain_values(signal, library, definitions, wrap);
             block = Block::constant(source->name, source->contract.outputs.front(), std::move(signal));
             if (!source->type_id.empty()) {
                 block = block->with_type(source->type_id);
@@ -66,11 +73,14 @@ BlockPtr retain(const BlockPtr& source, const LibraryPtr& library, Definitions& 
     }
 
     Kernel kernel;
-    if (source->kernel) {
+    if (source->kernel && wrap) {
+        kernel = wrap(source->kernel);
+    } else if (source->kernel) {
         // Destroy the module-owned callable before releasing the library.
         struct Residence { LibraryPtr library; BlockPtr implementation; };
         kernel = [resident = Residence{library, source}](const Signals& inputs, const ExecutionContext& context) {
-            auto outputs = resident.implementation->kernel(inputs, context);
+            Signals outputs;
+            call_factory([&] { outputs = resident.implementation->kernel(inputs, context); });
             Definitions returned;
             for (auto& [port, signal] : outputs) {
                 retain_values(signal, resident.library, returned);
@@ -84,7 +94,7 @@ BlockPtr retain(const BlockPtr& source, const LibraryPtr& library, Definitions& 
         Graph graph;
         graph.connections = source->graph->connections;
         for (const auto& child : source->graph->children) {
-            graph.children.push_back({child.name, retain(child.block, library, definitions)});
+            graph.children.push_back({child.name, retain(child.block, library, definitions, wrap)});
         }
         block = Block::composite(source->name, source->contract, std::move(graph));
         if (kernel) {
@@ -196,12 +206,130 @@ BlockPtr make_scalar_block(const pp_scalar_block_v1& definition, NativeBinding b
     return block->with_binding(std::move(binding));
 }
 
-} // namespace
-
-struct NativeModule::Impl {
+struct NativeImage {
+    std::filesystem::path path;
     LibraryPtr library;
     CppModuleEntry cpp;
     pp_library_v1 scalar;
+
+    std::string manifest() const {
+        const auto* data = static_cast<const char*>(library->symbol("peachpup_sources_v1"));
+        return data ? data : "";
+    }
+
+    BlockPtr create(const NativeBinding& binding) const {
+        if (cpp) {
+            BlockPtr source;
+            call_factory([&] { cpp(&binding, &source); });
+            if (source) {
+                Definitions definitions;
+                auto block = retain(source, library, definitions);
+                return block->kernel ? block->with_binding(binding) : block;
+            }
+        }
+        if (scalar) {
+            if (const auto* block = scalar(bytes(binding.key), binding.version)) {
+                return make_scalar_block(*block, binding, library);
+            }
+        }
+        throw std::invalid_argument("native module does not provide " + binding.key);
+    }
+};
+
+NativeImage load_image(const std::filesystem::path& path, std::shared_ptr<const void> build_owner = {}) {
+    struct Residence {
+        std::shared_ptr<const void> build;
+        Library library;
+        Residence(std::shared_ptr<const void> owner, const std::filesystem::path& file)
+            : build(std::move(owner)), library(file) {}
+    };
+    const auto resolved = std::filesystem::canonical(path);
+    auto residence = std::make_shared<Residence>(std::move(build_owner), resolved);
+    LibraryPtr library(residence, &residence->library);
+    auto cpp = reinterpret_cast<CppModuleEntry>(library->symbol("peachpup_native_cpp_v4"));
+    auto scalar = reinterpret_cast<pp_library_v1>(library->symbol("peachpup_native_c_v1"));
+    if (!cpp && !scalar) {
+        throw std::invalid_argument("library has no supported native block entry point: " + resolved.string());
+    }
+    return {resolved, std::move(library), cpp, scalar};
+}
+
+// Match shared definitions in both directions, including those in stored block values.
+using MatchedBlocks = std::pair<std::map<const Block*, const Block*>, std::map<const Block*, const Block*>>;
+bool same_layout(const Block& old, const Block& next, MatchedBlocks& matched) {
+    if (const auto existing = matched.first.find(&old); existing != matched.first.end()) {
+        return existing->second == &next;
+    }
+    if (!matched.second.emplace(&next, &old).second) {
+        return false;
+    }
+    matched.first.emplace(&old, &next);
+    if (old.name != next.name || old.contract != next.contract || old.type_id != next.type_id ||
+        old.native_binding != next.native_binding || old.handles_invalid != next.handles_invalid ||
+        bool(old.kernel) != bool(next.kernel) || bool(old.graph) != bool(next.graph) ||
+        bool(old.stored_values()) != bool(next.stored_values())) {
+        return false;
+    }
+    if (old.graph) {
+        const auto& children = old.graph->children;
+        const auto& replacements = next.graph->children;
+        if (old.graph->connections != next.graph->connections || children.size() != replacements.size()) {
+            return false;
+        }
+        for (std::size_t i = 0; i < children.size(); ++i) {
+            if (children[i].name != replacements[i].name ||
+                !same_layout(*children[i].block, *replacements[i].block, matched)) {
+                return false;
+            }
+        }
+    } else if (const auto* stored = old.stored_values()) {
+        const auto& left = stored->front().signal;
+        const auto& right = next.stored_values()->front().signal;
+        if (const auto* value = std::get_if<Value>(&left)) {
+            const auto* replacement = std::get_if<Value>(&right);
+            if (!replacement) {
+                return false;
+            }
+            if (const auto* block = std::get_if<BlockPtr>(value); block && *block) {
+                const auto* other = std::get_if<BlockPtr>(replacement);
+                return other && *other && same_layout(**block, **other, matched);
+            }
+            if (const auto* graph = std::get_if<GraphDescriptionPtr>(value); graph && *graph) {
+                const auto* other = std::get_if<GraphDescriptionPtr>(replacement);
+                return other && *other && **graph == **other;
+            }
+        }
+        return left == right;
+    }
+    return true;
+}
+
+struct Registration {
+    NativeBinding binding;
+};
+
+struct ActiveBinding {
+    std::weak_ptr<const Registration> registration;
+    BlockPtr definition;
+    std::vector<Kernel> kernels;
+};
+
+struct NativeGeneration {
+    NativeImage image;
+    std::map<const Registration*, ActiveBinding> bindings;
+};
+
+} // namespace
+
+struct NativeModule::Impl {
+    explicit Impl(NativeImage image)
+        : original_path(image.path), recipe(image.manifest()),
+          current(std::make_shared<const NativeGeneration>(NativeGeneration{std::move(image), {}})) {}
+
+    const std::filesystem::path original_path;
+    const std::string recipe;
+    mutable std::mutex update_mutex;
+    mutable std::shared_ptr<const NativeGeneration> current;
 };
 
 NativeModule::NativeModule(std::shared_ptr<const Impl> impl) : impl_(std::move(impl)) {}
@@ -210,31 +338,79 @@ BlockPtr NativeModule::create(const NativeBinding& binding) const {
     if (binding.key.empty() || binding.version == 0) {
         throw std::invalid_argument("a native implementation requires a key and nonzero version");
     }
-    if (impl_->cpp) {
-        BlockPtr source;
-        call_factory([&] { impl_->cpp(&binding, &source); });
-        if (source) {
-            Definitions definitions;
-            auto block = retain(source, impl_->library, definitions);
-            return block->kernel ? block->with_binding(binding) : block;
-        }
+    std::lock_guard lock(impl_->update_mutex);
+    auto active = std::atomic_load(&impl_->current);
+    auto definition = active->image.create(binding);
+    auto registration = std::make_shared<const Registration>(Registration{binding});
+    ActiveBinding entry{registration, definition, {}};
+    Definitions definitions;
+    auto block = retain(definition, {}, definitions, [&](const Kernel& kernel) -> Kernel {
+        const auto index = entry.kernels.size();
+        entry.kernels.push_back(kernel);
+        return [state = impl_, registration, index](const Signals& inputs, const ExecutionContext& context) {
+            auto generation = std::atomic_load(&state->current);
+            return generation->bindings.at(registration.get()).kernels.at(index)(inputs, context);
+        };
+    });
+    // Keep even bindings with no kernels active while their root survives.
+    const auto* root = block.get();
+    auto ownership = std::make_shared<std::pair<BlockPtr, std::shared_ptr<const Registration>>>(
+        std::move(block), registration);
+    auto next = std::make_shared<NativeGeneration>(*active);
+    std::erase_if(next->bindings, [](const auto& item) { return item.second.registration.expired(); });
+    next->bindings.emplace(registration.get(), std::move(entry));
+    std::atomic_store(&impl_->current, std::shared_ptr<const NativeGeneration>(std::move(next)));
+    return BlockPtr(std::move(ownership), root);
+}
+
+std::filesystem::path NativeModule::path() const {
+    return impl_->original_path;
+}
+
+std::string NativeModule::source_manifest() const {
+    return impl_->recipe;
+}
+
+void NativeModule::reload(const std::filesystem::path& candidate,
+                          const std::function<void()>& before_publish,
+                          std::shared_ptr<const void> build_owner) const {
+    std::lock_guard lock(impl_->update_mutex);
+    auto active = std::atomic_load(&impl_->current);
+    const auto resolved = std::filesystem::canonical(candidate);
+    if (resolved == active->image.path || (std::filesystem::exists(active->image.path) &&
+        std::filesystem::equivalent(resolved, active->image.path))) {
+        throw std::invalid_argument("replacement native image requires a fresh path");
     }
-    if (impl_->scalar) {
-        if (const auto* block = impl_->scalar(bytes(binding.key), binding.version)) {
-            return make_scalar_block(*block, binding, impl_->library);
-        }
+    auto next = std::make_shared<NativeGeneration>(NativeGeneration{load_image(resolved, std::move(build_owner)), {}});
+    if (!impl_->recipe.empty() && next->image.manifest().empty()) {
+        throw std::invalid_argument("rebuilt module is missing peachpup_sources_v1");
     }
-    throw std::invalid_argument("native module does not provide " + binding.key);
+    for (const auto& [id, binding] : active->bindings) {
+        auto registration = binding.registration.lock();
+        if (!registration) {
+            continue;
+        }
+        auto replacement = next->image.create(registration->binding);
+        MatchedBlocks matched;
+        if (!same_layout(*binding.definition, *replacement, matched)) {
+            throw std::invalid_argument("replacement changes the layout of " + registration->binding.key);
+        }
+        ActiveBinding entry{registration, replacement, {}};
+        Definitions definitions;
+        (void)retain(replacement, {}, definitions, [&](const Kernel& kernel) {
+            entry.kernels.push_back(kernel);
+            return kernel;
+        });
+        next->bindings.emplace(id, std::move(entry));
+    }
+    if (before_publish) {
+        before_publish();
+    }
+    std::atomic_store(&impl_->current, std::shared_ptr<const NativeGeneration>(std::move(next)));
 }
 
 NativeModule EmbeddedRuntime::load_native(const std::filesystem::path& path) const {
-    auto library = std::make_shared<const Library>(path);
-    auto cpp = reinterpret_cast<CppModuleEntry>(library->symbol("peachpup_native_cpp_v4"));
-    auto scalar = reinterpret_cast<pp_library_v1>(library->symbol("peachpup_native_c_v1"));
-    if (!cpp && !scalar) {
-        throw std::invalid_argument("library has no supported native block entry point: " + path.string());
-    }
-    return NativeModule(std::make_shared<NativeModule::Impl>(NativeModule::Impl{std::move(library), cpp, scalar}));
+    return NativeModule(std::make_shared<NativeModule::Impl>(load_image(path)));
 }
 
 GraphCodec EmbeddedRuntime::load_codec(const std::filesystem::path& path) const {

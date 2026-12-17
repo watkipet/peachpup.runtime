@@ -4,7 +4,7 @@
 using namespace peachpup::runtime;
 
 extern "C" PEACHPUP_EXPORT void peachpup_native_cpp_v4(const NativeBinding* binding, BlockPtr* block) {
-    if (binding->key != "fixture.factory" || binding->version != 1) {
+    if ((binding->key != "fixture.factory" && binding->key != "fixture.maker") || binding->version != 1) {
         return;
     }
     auto maker = Block::primitive("Maker", {{}, {{"block", Type::block}}},
@@ -17,6 +17,11 @@ extern "C" PEACHPUP_EXPORT void peachpup_native_cpp_v4(const NativeBinding* bind
                 });
             return Signals{{"block", Value{std::move(block)}}};
         });
+    maker = maker->with_binding({"fixture.maker", 1, binding->configuration});
+    if (binding->key == "fixture.maker") {
+        *block = maker;
+        return;
+    }
     *block = Block::composite("C++ module graph", {{}, {{"graph", Type::block}}},
         {{{"maker", maker}}, {{{"maker", "block"}, {"", "graph"}}}});
 }
