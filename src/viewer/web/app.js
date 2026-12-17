@@ -185,6 +185,113 @@ function portsSection(title, ports) {
   return section;
 }
 
+const editor = {
+  dialog: byId("source-dialog"),
+  path: byId("source-path"),
+  location: byId("source-location"),
+  code: byId("source-code"),
+  status: byId("source-status"),
+  close: byId("source-close"),
+  retry: byId("source-retry"),
+  apply: byId("source-apply"),
+  busy: false,
+};
+
+function editorBusy(busy) {
+  editor.busy = busy;
+  editor.close.disabled = busy;
+  editor.retry.disabled = busy;
+  editor.code.disabled = busy || !editor.revision;
+  editor.apply.disabled = editor.code.disabled || editor.code.value === editor.original;
+}
+
+async function sourceRequest(action, headers = {}, body = "") {
+  const response = await fetch(`/api/source/${editor.definition}/${action}`, {
+    method: "POST",
+    headers: {"X-PeachPup-Editor": "1", ...headers},
+    body,
+  });
+  if (!response.ok) {
+    throw new Error(await response.text());
+  }
+  return response;
+}
+
+async function loadSource() {
+  editor.revision = null;
+  editor.retry.hidden = true;
+  editor.location.hidden = true;
+  editor.status.textContent = "Opening source…";
+  editorBusy(true);
+  try {
+    const {source, revision, location} = await (await sourceRequest("open")).json();
+    editor.endings = source.match(/\r\n|\r|\n/g) ?? [];
+    editor.code.value = source;
+    editor.original = editor.code.value;
+    editor.revision = revision;
+    editor.location.textContent = location;
+    editor.location.hidden = !location;
+    editor.status.textContent = "";
+  } catch (error) {
+    editor.status.textContent = error.message;
+    editor.retry.hidden = false;
+  } finally {
+    editorBusy(false);
+    (editor.revision ? editor.code : editor.retry).focus();
+  }
+}
+
+function showEditor(block) {
+  editor.definition = graph.definitions.indexOf(block);
+  editor.path.textContent = block.sourcePath;
+  editor.code.value = "";
+  editor.dialog.showModal();
+  loadSource();
+}
+
+function editedSource() {
+  const original = editor.original.split("\n");
+  const edited = editor.code.value.split("\n");
+  const endings = editor.endings;
+  let prefix = 0;
+  while (prefix < original.length && original[prefix] === edited[prefix]) {
+    prefix++;
+  }
+  let suffix = 0;
+  while (suffix < Math.min(original.length, edited.length) - prefix &&
+         original[original.length - suffix - 1] === edited[edited.length - suffix - 1]) {
+    suffix++;
+  }
+  const offset = original.length - edited.length;
+  return edited.map((line, i) => {
+    if (i === edited.length - 1) return line;
+    const index = i >= edited.length - suffix ? i + offset : i;
+    return line + (endings[index] ?? endings[0] ?? "\n");
+  }).join("");
+}
+
+editor.close.addEventListener("click", () => editor.dialog.close());
+editor.dialog.addEventListener("cancel", (event) => {
+  if (editor.busy) event.preventDefault();
+});
+editor.retry.addEventListener("click", loadSource);
+editor.code.addEventListener("input", () => editorBusy(false));
+editor.apply.addEventListener("click", async () => {
+  const edited = editedSource();
+  editor.status.textContent = "Building and validating the module…";
+  editorBusy(true);
+  try {
+    const response = await sourceRequest("apply", {"X-PeachPup-Revision": editor.revision}, edited);
+    editor.status.textContent = await response.text();
+    editor.revision = null;
+  } catch (error) {
+    editor.status.textContent = error.message;
+  } finally {
+    editorBusy(false);
+    (editor.revision ? editor.code : editor.close).focus();
+  }
+});
+
 function renderDetails(node) {
   const picked = node.children?.find((child) => child.name === selected);
   const block = picked ? graph.definitions[picked.definition] : node;
@@ -202,6 +309,12 @@ function renderDetails(node) {
     const open = element("button", "open", "Open stored block");
     open.type = "button";
     open.addEventListener("click", () => go(picked ? [...path, picked.name, ""] : [...path, ""]));
+    details.append(open);
+  }
+  if (block.sourcePath) {
+    const open = element("button", "open", "Edit source");
+    open.type = "button";
+    open.addEventListener("click", () => showEditor(block));
     details.append(open);
   }
   details.append(portsSection("Inputs", block.inputs), portsSection("Outputs", block.outputs));
@@ -411,7 +524,7 @@ search.addEventListener("keydown", (event) => {
   if (event.key === "Enter" && search.value.trim()) tree.querySelector(".tree-name")?.click();
 });
 document.addEventListener("keydown", (event) => {
-  if (event.key === "/" && !event.target.closest("input, textarea, [contenteditable]")) {
+  if (event.key === "/" && !editor.dialog.open && !event.target.closest("input, textarea, [contenteditable]")) {
     event.preventDefault();
     search.focus();
   }

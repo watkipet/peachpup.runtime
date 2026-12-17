@@ -1,0 +1,53 @@
+# SPDX-License-Identifier: Apache-2.0
+# Embed a build recipe in a C or C++ module, including generator-resolved paths.
+function(peachpup_native_sources target)
+  cmake_parse_arguments(PP "" "ROOT;GIT;REVISION" "SOURCES;OPTIONS" ${ARGN})
+  if(NOT PP_SOURCES OR PP_UNPARSED_ARGUMENTS)
+    message(FATAL_ERROR "Expected SOURCES binding=path ... for ${target}")
+  endif()
+  if(NOT PP_ROOT)
+    set(PP_ROOT "${CMAKE_SOURCE_DIR}")
+  endif()
+  file(REAL_PATH "${PP_ROOT}" root)
+  file(RELATIVE_PATH project_dir "${root}" "${CMAKE_SOURCE_DIR}")
+  if(NOT project_dir)
+    set(project_dir ".")
+  endif()
+  set(fields "generator=${CMAKE_GENERATOR}\nproject=${project_dir}\ntarget=${target}\n")
+  if(PP_GIT)
+    if(NOT PP_REVISION)
+      find_package(Git REQUIRED)
+      execute_process(COMMAND "${GIT_EXECUTABLE}" -C "${root}" rev-parse HEAD
+        OUTPUT_VARIABLE PP_REVISION OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
+      execute_process(COMMAND "${GIT_EXECUTABLE}" -C "${root}" rev-parse --absolute-git-dir
+        OUTPUT_VARIABLE git_dir OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
+      set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${git_dir}/HEAD")
+      file(STRINGS "${git_dir}/HEAD" ref LIMIT_COUNT 1)
+      if(ref MATCHES "^ref: (.+)$")
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${git_dir}/${CMAKE_MATCH_1}")
+      endif()
+    endif()
+    string(APPEND fields "git=${PP_GIT}\nrevision=${PP_REVISION}\n")
+  endif()
+  foreach(pair IN LISTS PP_SOURCES)
+    string(APPEND fields "source.${pair}\n")
+  endforeach()
+  foreach(pair IN LISTS PP_OPTIONS)
+    string(APPEND fields "cmake.${pair}\n")
+  endforeach()
+
+  set(base "${CMAKE_CURRENT_BINARY_DIR}/${target}-sources-$<CONFIG>")
+  if(CMAKE_C_COMPILER_LOADED)
+    set(output "${base}.c")
+  else()
+    set(output "${base}.cpp")
+  endif()
+  file(GENERATE OUTPUT "${base}.txt" CONTENT "${fields}config=$<IF:$<BOOL:$<CONFIG>>,$<CONFIG>,Release>\n")
+  set(script "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/WriteNativeSources.cmake")
+  add_custom_command(OUTPUT "${output}"
+    COMMAND "${CMAKE_COMMAND}" "-DROOT=${root}" "-DBUILD=${CMAKE_BINARY_DIR}"
+      "-DDIR=$<TARGET_FILE_DIR:${target}>" "-DNAME=$<TARGET_FILE_NAME:${target}>"
+      "-DFIELDS=${base}.txt" "-DOUTPUT=${output}" -P "${script}"
+    DEPENDS "${base}.txt" "${script}" VERBATIM)
+  target_sources(${target} PRIVATE "${output}")
+endfunction()

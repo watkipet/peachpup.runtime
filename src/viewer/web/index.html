@@ -41,5 +41,21 @@
     </section>
     <aside id="details" class="details" aria-label="Block details"></aside>
   </main>
+  <dialog id="source-dialog" aria-labelledby="source-title">
+    <header>
+      <h2 id="source-title">Edit native source</h2>
+      <button id="source-close" type="button">Close</button>
+    </header>
+    <p id="source-path"></p>
+    <p id="source-location" hidden></p>
+    <p id="source-disclosure">Applying changes rebuilds and reloads the library. In a Git checkout, PeachPup also commits this file locally.</p>
+    <label for="source-code" class="sr-only">Native source code</label>
+    <textarea id="source-code" aria-describedby="source-disclosure" spellcheck="false" wrap="off" disabled></textarea>
+    <p id="source-status" role="status" aria-live="polite"></p>
+    <footer>
+      <button id="source-retry" type="button" hidden>Retry opening source</button>
+      <button id="source-apply" type="button" disabled>Apply changes</button>
+    </footer>
+  </dialog>
 </body>
 </html>

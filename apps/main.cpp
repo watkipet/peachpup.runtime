@@ -24,6 +24,8 @@ struct Options {
 
 Options options(EmbeddedRuntime& runtime, int argc, char** argv) {
     Options result;
+    // Multiple keys from the same image must share one reload transaction.
+    std::map<std::filesystem::path, NativeModule> libraries;
     for (int i = 3; i < argc;) {
         const std::string_view option = argv[i++];
         auto argument = [&] {
@@ -36,7 +38,11 @@ Options options(EmbeddedRuntime& runtime, int argc, char** argv) {
             result.codec = argument();
         } else if (option == "--native") {
             const std::string key = argument();
-            if (!result.modules.emplace(key, runtime.load_native(argument())).second) {
+            const auto path = std::filesystem::canonical(argument());
+            if (!libraries.contains(path)) {
+                libraries.emplace(path, runtime.load_native(path));
+            }
+            if (!result.modules.emplace(key, libraries.at(path)).second) {
                 throw std::invalid_argument("duplicate native implementation key " + key);
             }
         } else if (option == "--trigger") {
@@ -145,7 +151,7 @@ int main(int argc, char** argv) try {
     }
 #ifdef PEACHPUP_HAS_VIEWER
     if (command == "--view-graph") {
-        peachpup::viewer::GraphViewer viewer(*os::inspect_file(argv[2], codec));
+        peachpup::viewer::GraphViewer viewer(*os::inspect_file(argv[2], codec), flags.modules, cmake_toolchain());
         peachpup::viewer::announce(viewer, flags.web == Web::open, std::cerr);
         viewer.wait();
         return 0;
@@ -166,7 +172,7 @@ int main(int argc, char** argv) try {
 #ifdef PEACHPUP_HAS_VIEWER
     std::unique_ptr<peachpup::viewer::GraphViewer> viewer;
     if (flags.web != Web::off) {
-        viewer = std::make_unique<peachpup::viewer::GraphViewer>(vm.graph());
+        viewer = std::make_unique<peachpup::viewer::GraphViewer>(vm.graph(), flags.modules, cmake_toolchain());
         peachpup::viewer::announce(*viewer, flags.web == Web::open, std::cerr);
     }
 #endif
