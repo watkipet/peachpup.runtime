@@ -22,6 +22,10 @@ Save the factory through the graph codec and save an evaluated result separately
 
 Use `Block::agent(name, collection_name)` and wire the factory through its `factory` input when the generating graph needs to be serialized and inspected. A block-valued constant can supply a composite factory, including its template and modifier.
 
+Use `Block::conditional(name, branch_contract)` for a choice between functional branches with the same typed ports. Wire the Boolean to `condition` and pass branch definitions as values on `when-true` and `when-false`. Shared data inputs feed the selected branch. Upstream producers of these inputs still follow ordinary scheduling, so keep branch-specific effects inside the branch graphs.
+
+Create a pull FIFO with `Block::enumerable(name)` using a producer that takes `state` and returns a `step` of type `peachpup.enumeration-step`. Use `Block::yield` to emit a payload and successor state, or supply `Block::enumeration_end()` for exhaustion. Each `Block::enumerate_next(name)` request returns a record with `done` or an item and next cursor. The cursor keeps one preceding entry. An open native input resource can require its own checkpoint implementation.
+
 An application can link `PeachPup::Viewer` with `PEACHPUP_BUILD_VIEWER` and start a `peachpup::viewer::GraphViewer` for an instantiated graph. Keep the viewer alive while the browser should be able to inspect the graph. The viewer follows block-valued constants, so a stored factory and its template are searchable. Bindings and kernel implementation details stay out of the viewer’s logical graph snapshot. [Viewer API](../../../docs/viewer.md)
 
 ## Working examples
