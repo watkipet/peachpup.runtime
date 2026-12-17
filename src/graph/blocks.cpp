@@ -249,6 +249,28 @@ BlockPtr Block::map(std::string name, BlockPtr item, const std::vector<std::stri
     return composite(std::move(name), std::move(contract), std::move(graph));
 }
 
+BlockPtr Block::conditional(std::string name, Contract branch) {
+    if (branch.evaluation != Evaluation::functional || branch.outputs.empty()) {
+        throw std::invalid_argument("a conditional needs a functional branch contract with outputs");
+    }
+    Contract contract{{{"condition", Type::boolean}, {"when-true", Type::block}, {"when-false", Type::block}},
+                      branch.outputs};
+    contract.inputs.insert(contract.inputs.end(), branch.inputs.begin(), branch.inputs.end());
+    return primitive(std::move(name), std::move(contract),
+        [branch = std::move(branch)](const Signals& signals, const ExecutionContext& execution) {
+            const bool condition = std::get<bool>(std::get<Value>(signals.at("condition")));
+            const auto& selected = std::get<BlockPtr>(std::get<Value>(signals.at(condition ? "when-true" : "when-false")));
+            if (!selected || selected->contract != branch) {
+                throw std::invalid_argument("selected branch differs from the conditional's contract");
+            }
+            Signals inputs;
+            for (const auto& port : branch.inputs) {
+                inputs.emplace(port.name, signals.at(port.name));
+            }
+            return execution.evaluate(selected, inputs);
+        })->with_binding({"peachpup.conditional"});
+}
+
 BlockPtr Block::with_kernel(Kernel replacement, bool handles_invalid) const {
     if (!graph || !replacement || !is_functional()) {
         throw std::invalid_argument("native substitution requires a fully functional graph and a kernel");

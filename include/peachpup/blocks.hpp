@@ -141,6 +141,16 @@ public:
     // Wire one instance of a functional, single-input, single-output block per name.
     // Both boundary ports for an instance use its name. The batch must be nonempty.
     static BlockPtr map(std::string name, BlockPtr item, const std::vector<std::string>& instances);
+    // Take Boolean condition and branch blocks on when-true and when-false.
+    // Forward data inputs to the selected functional branch and return its outputs.
+    static BlockPtr conditional(std::string name, Contract branch);
+    // A pull enumerable holds a producer and its current block-valued state.
+    static BlockPtr enumerable(std::string name);
+    static BlockPtr enumerate_next(std::string name);
+    // Finish a producer step with an item and the state for the next request, or with EOF.
+    static BlockPtr yield(std::string name);
+    static BlockPtr yield_item(BlockPtr item, BlockPtr state);
+    static BlockPtr enumeration_end();
     // Expose each named signal through a child block and a boundary port.
     static BlockPtr values(std::string name, std::vector<Element> elements, std::string type_id = {});
     static BlockPtr values_from_children(std::string name, std::vector<Child> children,

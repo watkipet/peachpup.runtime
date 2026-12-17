@@ -111,6 +111,31 @@ BlockPtr restore_modifier(const BlockDescription& definition) {
     return block;
 }
 
+BlockPtr restore_conditional(const BlockDescription& definition) {
+    const auto& contract = definition.contract;
+    if (definition.binding->version != 1 || !definition.binding->configuration.empty() ||
+        definition.layout || definition.handles_invalid || contract.inputs.size() < 3) {
+        throw std::invalid_argument("invalid built-in conditional binding");
+    }
+    auto block = Block::conditional(definition.name,
+        {{contract.inputs.begin() + 3, contract.inputs.end()}, contract.outputs, contract.evaluation});
+    if (block->contract != contract) {
+        throw std::invalid_argument("invalid built-in conditional contract");
+    }
+    return block;
+}
+
+BlockPtr restore_enumeration(const BlockDescription& definition) {
+    const auto& binding = *definition.binding;
+    auto block = binding.key == "peachpup.enumerable" ? Block::enumerable(definition.name)
+        : binding.key == "peachpup.yield" ? Block::yield(definition.name) : Block::enumerate_next(definition.name);
+    if (binding.version != 1 || !binding.configuration.empty() || definition.layout ||
+        definition.handles_invalid || block->contract != definition.contract) {
+        throw std::invalid_argument("invalid built-in enumeration binding");
+    }
+    return block;
+}
+
 BlockPtr build(const GraphDescription& description, const std::vector<DefinitionId>& order,
                const KernelResolver* resolve) {
     std::vector<BlockPtr> built(description.definitions.size());
@@ -120,6 +145,11 @@ BlockPtr build(const GraphDescription& description, const std::vector<Definition
         if (definition.native) {
             if (definition.binding && definition.binding->key == "peachpup.modify") {
                 kernel = restore_modifier(definition)->kernel;
+            } else if (definition.binding && definition.binding->key == "peachpup.conditional") {
+                kernel = restore_conditional(definition)->kernel;
+            } else if (definition.binding && (definition.binding->key == "peachpup.enumerable" ||
+                       definition.binding->key == "peachpup.yield" || definition.binding->key == "peachpup.enumerate-next")) {
+                kernel = restore_enumeration(definition)->kernel;
             } else if (definition.binding && definition.binding->key == "peachpup.agent") {
                 auto agent = Block::agent(definition.name, definition.binding->configuration);
                 if (definition.binding->version != 1 || definition.layout || definition.handles_invalid ||

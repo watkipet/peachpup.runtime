@@ -55,6 +55,82 @@ std::int64_t number(const Signal& signal) {
     return std::get<std::int64_t>(std::get<Value>(signal));
 }
 
+const Value& stored(const BlockPtr& block, std::string_view name) {
+    for (const auto& element : *block->stored_values()) {
+        if (element.name == name) {
+            return std::get<Value>(element.signal);
+        }
+    }
+    throw std::runtime_error("missing test field");
+}
+
+void enumeration_round_trip(const GraphCodec& codec) {
+    const EmbeddedRuntime runtime;
+    TempDirectory files;
+    auto round_trip = [&](const BlockPtr& block, const char* name) {
+        const auto path = files.path / name;
+        save_graph(path, describe_graph(*block), codec);
+        return restore_graph(*load_graph(path, codec));
+    };
+    const auto start = round_trip(Block::enumerable("Create FIFO"), "fifo.ppgraph");
+    const auto next = round_trip(Block::enumerate_next("Advance FIFO"), "next.ppgraph");
+    const auto yield = round_trip(Block::yield("Yield item"), "yield.ppgraph");
+    const auto state = [](std::int64_t index) {
+        return Block::values("Test position", {{"index", Value{index}}});
+    };
+    const Contract producer_contract{{{"state", Type::block}},
+        {{"step", Type::block, "peachpup.enumeration-step"}}};
+    int requests = 0;
+    std::weak_ptr<const Block> first_item;
+    const auto producer = Block::primitive("Produce on demand", producer_contract,
+        [&](const Signals& in, const ExecutionContext& execution) {
+            ++requests;
+            const auto& position = std::get<BlockPtr>(std::get<Value>(in.at("state")));
+            const auto index = std::get<std::int64_t>(stored(position, "index"));
+            if (index == 2) {
+                return Signals{{"step", Value{Block::enumeration_end()}}};
+            }
+            auto item = index == 0
+                ? Block::values("First", {{"number", Value{std::int64_t{42}}}}, "test.number")
+                : Block::values("Second", {{"text", Value{std::string("two")}}}, "test.text");
+            if (index == 0) {
+                first_item = item;
+            }
+            return execution.evaluate(yield, {{"item", Value{std::move(item)}}, {"state", Value{state(index + 1)}}});
+        });
+    auto open = [&](const BlockPtr& input) {
+        return std::get<BlockPtr>(std::get<Value>(runtime.evaluate(start,
+            {{"producer", Value{input}}, {"state", Value{state(0)}}}).at("enumerable")));
+    };
+    auto cursor = open(producer);
+    check(requests == 0, "creating an enumerable must not run its producer");
+    for (const auto* type : {"test.number", "test.text"}) {
+        auto outputs = runtime.evaluate(next, {{"enumerable", Value{cursor}}});
+        const auto& result = std::get<BlockPtr>(std::get<Value>(outputs.at("result")));
+        const auto& item = std::get<BlockPtr>(stored(result, "item"));
+        check(item->type_id == type && !std::get<bool>(stored(result, "done")),
+            "enumeration preserves the order and type of arbitrary block payloads");
+        if (item->type_id == "test.number") {
+            check(requests == 1, "the first item must arrive before later items are produced");
+        } else {
+            const auto& previous = std::get<BlockPtr>(stored(result, "previous"));
+            check(std::get<BlockPtr>(stored(previous, "item")) == first_item.lock(),
+                "an entry exposes the preceding payload");
+        }
+        cursor = std::get<BlockPtr>(stored(result, "next"));
+    }
+    check(first_item.expired(), "keeping only the current cursor must release older entries");
+    const auto end = runtime.evaluate(next, {{"enumerable", Value{cursor}}});
+    check(requests == 3 && std::get<bool>(stored(std::get<BlockPtr>(std::get<Value>(end.at("result"))), "done")),
+        "end of enumeration is observable only after advancing past the last item");
+
+    const auto broken = Block::primitive("Fail reading", producer_contract, [](const Signals&) {
+        return Signals{{"step", Failure{"", "read failed", {}}}};
+    });
+    check(std::holds_alternative<Failure>(runtime.evaluate(next, {{"enumerable", Value{open(broken)}}}).at("result")),
+        "a producer failure must not become end of enumeration");
+}
+
 void graphs_round_trip(const std::filesystem::path& module) {
     const Contract unary{{{"x", Type::integer}}, {{"y", Type::integer}}};
     // The configured kernel doubles as a latch. Its state belongs to the runner's samples.
@@ -68,6 +144,7 @@ void graphs_round_trip(const std::filesystem::path& module) {
     auto feedback = Block::composite("Clock feedback", {{}, unary.outputs},
         {{{"latch", latch}}, {{{"latch", "y"}, {"latch", "x"}}, {{"latch", "y"}, {"", "y"}}}});
     auto codec = EmbeddedRuntime{}.load_codec(module);
+    enumeration_round_trip(codec);
     const EmbeddedRuntime runtime;
     auto prototype = Block::values("String template",
         {{"value", Value{std::string("initial")}}, {"flag", Value{true}}}, "example.String");
@@ -85,6 +162,26 @@ void graphs_round_trip(const std::filesystem::path& module) {
         std::get<std::string>(std::get<Value>(runtime.evaluate(restored_product).at("value"))) == "changed" &&
         std::get<bool>(std::get<Value>(runtime.evaluate(restored_product).at("flag"))),
         "the generative factory and its realized values must round-trip independently");
+
+    const auto conditional_path = factory_files.path / "conditional.ppgraph";
+    auto conditional = Block::conditional("Choose how to transform", unary);
+    save_graph(conditional_path, describe_graph(*conditional), codec);
+    auto restored_conditional = restore_graph(*load_graph(conditional_path, codec));
+    const auto add = Block::primitive("Add one", unary, [](const Signals& in) {
+        return Signals{{"y", Value{number(in.at("x")) + 1}}};
+    });
+    unsigned rejected_runs = 0;
+    const auto failing_branch = Block::primitive("Fail if executed", unary, [&](const Signals&) {
+        ++rejected_runs;
+        return Signals{{"y", Failure{"", "chosen branch failed", {}}}};
+    });
+    Signals choice{{"condition", Value{true}}, {"when-true", Value{add}}, {"when-false", Value{failing_branch}},
+                   {"x", Value{std::int64_t{41}}}};
+    check(number(runtime.evaluate(restored_conditional, choice).at("y")) == 42 && rejected_runs == 0,
+        "restored conditional must forward inputs and execute only the selected branch");
+    choice.at("condition") = Value{false};
+    check(std::holds_alternative<Failure>(runtime.evaluate(restored_conditional, choice).at("y")) &&
+        rejected_runs == 1, "selecting the false branch must run it and propagate its failure");
     auto item = Block::primitive("Item", {{}, unary.outputs}, [](const Signals&) {
         return Signals{{"y", Value{std::int64_t{1}}}};
     });

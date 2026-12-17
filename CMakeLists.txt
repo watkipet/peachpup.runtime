@@ -13,6 +13,7 @@ add_library(peachpup_runtime STATIC
   src/core/scheduler.cpp
   src/graph/blocks.cpp
   src/graph/collections.cpp
+  src/graph/enumeration.cpp
   src/graph/modification.cpp
   src/graph/view.cpp
   src/persistence/description.cpp

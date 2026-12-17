@@ -85,7 +85,7 @@ auto view = mermaid(inspect(*example, {"copy"}));
 
 ### Block modification and factories
 
-A template is an ordinary block. A factory is a composite that supplies a template and typed replacements to a modifier. It can carry its own template or receive one through a nominally typed block port. The modifier returns a new block of the same type, sharing unchanged definitions. [Block modification and factories](block-factories.md)
+A template is an ordinary block. A factory is a composite that supplies a template and typed replacements to a modifier. It can carry its own template or receive one through a nominally typed block port. The modifier is an agent that returns a shallow copy of the same type and shares unchanged definitions. [Block modification and factories](block-factories.md)
 
 ### Execution and virtual time
 
@@ -97,7 +97,11 @@ A collection block is a composite that contains its member blocks as named child
 
 An agent can take its factory on a block-valued input. Wiring a stored factory into this input makes the factory, template, and modifier part of the saved generative graph. The runtime restores this agent through its built-in binding. The browser viewer can follow stored block references without evaluating the graph. [Generative and realized graphs](https://github.com/watkipet/peachpup.knowledgebase/blob/b55c4f3/architecture/generative-graphs.md)
 
-Block-valued signals share immutable definitions. `Block::values` builds an ordinary composite with a child and a typed boundary port for each named signal. `Block::stored_values` borrows the immutable elements of a values block without graph execution. `read_values` returns ordered elements and can also evaluate an arbitrary zero-input functional block. Work blocks have one output and capture their inputs when the agent creates them. The factory runs in-process. Its captures are the caller's responsibility, as with other native kernels. This prototype builds new graphs and values within a read. Live graph revision and streaming collection protocols remain open.
+`Block::conditional` takes a Boolean `condition`, the `when-true` and `when-false` branch blocks as values, and the data inputs from the common functional branch contract. It evaluates the selected branch through the current execution context and returns its outputs. The edges supplying the condition, branch values, and data inputs remain ordinary dependencies. To defer a branch's work, place it inside that branch block. The text codec restores the built-in `peachpup.conditional` binding and can store both branch definitions as ordinary block-valued constants.
+
+Block-valued signals share immutable definitions. `Block::values` builds an ordinary composite with a child and a typed boundary port for each named signal. `Block::stored_values` borrows the immutable elements of a values block without graph execution. `read_values` returns ordered elements and can also evaluate an arbitrary zero-input functional block. Work blocks have one output and capture their inputs when the agent creates them. The factory runs in-process. Its captures are the caller's responsibility, as with other native kernels.
+
+`Block::enumerable` stores a functional producer and its initial state as an ordinary cursor block. `Block::enumerate_next` runs exactly one producer step on demand. A step made with `Block::yield` carries an arbitrary payload block and new producer state. The resulting FIFO entry contains the item, a next cursor, and the preceding entry when available. The next cursor retains only one preceding payload. End of enumeration is explicit and producer failures propagate separately. Saved graphs use the runtime bindings for the enumerable, yield, and advance blocks. The prototype supports synchronous pull. Asynchronous notification, multiple consumers, and checkpointing opaque producer resources remain open.
 
 A simulator trigger evaluates a clocked block at an instance path and publishes all of its outputs as one sample. A downstream kernel can opt in to receive and recover from invalid inputs. Kernels otherwise produce invalid outputs with a tree of upstream causes. Prior to its first trigger, a clocked block returns an invalid signal.
 
